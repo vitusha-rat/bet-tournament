@@ -1,4 +1,4 @@
-import { Body, Controller, Get, Headers, Param, ParseUUIDPipe, Patch, Post, UseGuards } from '@nestjs/common';
+import { BadRequestException, Body, Controller, Get, Headers, Param, ParseUUIDPipe, Patch, Post, UseGuards } from '@nestjs/common';
 import { ZodPipe } from '../common/zod-body.pipe.js';
 import { LeaderboardService, type Leaderboard } from '../leaderboard/leaderboard.service.js';
 import { AdminGuard } from './admin.guard.js';
@@ -10,6 +10,8 @@ import {
   type TournamentView,
   type UpdateTournament,
 } from './tournaments.service.js';
+
+const MAX_PLAYER_ID_LENGTH = 128;
 
 @Controller('tournaments')
 export class TournamentsController {
@@ -31,7 +33,8 @@ export class TournamentsController {
   @Get(':id/leaderboard')
   getLeaderboard(@Param('id', ParseUUIDPipe) id: string, @Headers('x-player-id') playerId?: string): Promise<Leaderboard> {
     const me = playerId?.trim();
-    return this.leaderboard.get(id, me ? me.slice(0, 128) : undefined);
+    if (me && me.length > MAX_PLAYER_ID_LENGTH) throw new BadRequestException(`X-Player-Id is longer than ${MAX_PLAYER_ID_LENGTH}`);
+    return this.leaderboard.get(id, me || undefined);
   }
 
   @Post()

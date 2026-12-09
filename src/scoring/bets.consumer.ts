@@ -6,10 +6,18 @@ import { RoutingKey, SCORING_DLQ, SCORING_QUEUE } from '../rabbit/topology.js';
 import { betRollbackSchema, betSettledSchema, parseEventJson } from './events.js';
 import { InvariantError, RetryLaterError, ScoringService, type Outcome } from './scoring.service.js';
 
-const RETRYABLE_PG_CODES = new Set(['40001', '40P01', '55P03', '57P01', '57P03', '53300']);
+const CONTENTION_PG_CODES = new Set(['40001', '40P01', '55P03']);
+const UNAVAILABLE_PG_CODES = new Set(['57P01', '57P02', '57P03', '53300']);
 const MAX_INLINE_ATTEMPTS = 4;
+const UNAVAILABLE_PAUSE_MS = 5_000;
+const DRAIN_TIMEOUT_MS = 15_000;
 
-type Handled = { ack: true; reason?: string } | { requeue: true; error: string };
+/**
+ * requeue: the event itself cannot be processed yet; reject counts a delivery attempt and the broker delays it.
+ * pause: the database is unreachable; nack after a pause, which in RabbitMQ 4.3 does not spend delivery attempts,
+ * so an outage never pushes valid events into the DLQ.
+ */
+type Handled = { ack: true; reason?: string } | { requeue: true; error: string } | { pause: true; error: string };
 
 @Injectable()
 export class BetsConsumer implements OnApplicationBootstrap, BeforeApplicationShutdown {
@@ -36,13 +44,20 @@ export class BetsConsumer implements OnApplicationBootstrap, BeforeApplicationSh
   /** Stops taking new deliveries and lets in-flight ones commit and ack before connections close. */
   async beforeApplicationShutdown(): Promise<void> {
     await this.stopConsuming?.();
-    await Promise.allSettled([...this.inFlight]);
+    // Deliveries still running after the timeout stay unacked; the broker redelivers them after the channel closes.
+    await Promise.race([Promise.allSettled([...this.inFlight]), sleep(DRAIN_TIMEOUT_MS, { unref: true })]);
   }
 
   /** Acks and rejects go to the channel that delivered the message: delivery tags are channel-scoped. */
   private async onMessage(channel: Channel, msg: ConsumeMessage): Promise<void> {
     const result = await this.handle(msg);
     try {
+      if ('pause' in result) {
+        this.logger.warn(`Database unavailable, returning ${msg.fields.routingKey} in ${UNAVAILABLE_PAUSE_MS} ms: ${result.error}`);
+        await sleep(UNAVAILABLE_PAUSE_MS);
+        channel.nack(msg, false, true);
+        return;
+      }
       if ('requeue' in result) {
         this.logger.warn(`Requeue ${msg.fields.routingKey}: ${result.error}`);
         channel.reject(msg, true);
@@ -50,8 +65,10 @@ export class BetsConsumer implements OnApplicationBootstrap, BeforeApplicationSh
       }
       if (result.reason) {
         await this.rabbit.publishToQueue(SCORING_DLQ, msg.content, {
+          ...msg.properties.headers,
           'x-reject-reason': result.reason,
           'x-original-routing-key': msg.fields.routingKey,
+          'x-original-message-id': msg.properties.messageId,
         });
         this.logger.warn(`Dead-lettered ${msg.fields.routingKey}: ${result.reason}`);
       }
@@ -85,8 +102,9 @@ export class BetsConsumer implements OnApplicationBootstrap, BeforeApplicationSh
         return outcome.kind === 'rejected' ? { ack: true, reason: outcome.reason } : { ack: true };
       } catch (error) {
         if (error instanceof RetryLaterError) return { requeue: true, error: error.message };
-        const retryable = isRetryable(error);
-        if (retryable && attempt < MAX_INLINE_ATTEMPTS) {
+        const code = errorCode(error);
+        if (isUnavailable(error, code)) return { pause: true, error: (error as Error).message };
+        if (code && CONTENTION_PG_CODES.has(code) && attempt < MAX_INLINE_ATTEMPTS) {
           await sleep(100 * 2 ** attempt);
           continue;
         }
@@ -109,9 +127,26 @@ export class BetsConsumer implements OnApplicationBootstrap, BeforeApplicationSh
   }
 }
 
-function isRetryable(error: unknown): boolean {
-  const code = (error as { code?: string; cause?: { code?: string } }).code ?? (error as { cause?: { code?: string } }).cause?.code;
-  return code !== undefined && (RETRYABLE_PG_CODES.has(code) || code.startsWith('08') || code === 'ECONNREFUSED' || code === 'ECONNRESET');
+/** Drizzle wraps driver errors, so the details may sit on the cause. */
+function errorCode(error: unknown): string | undefined {
+  const e = error as { code?: unknown; cause?: { code?: unknown } };
+  const code = e.code ?? e.cause?.code;
+  return typeof code === 'string' ? code : undefined;
 }
 
-const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+/** pg-pool reports a dropped or unreachable server without a code, only by message. */
+const POOL_UNAVAILABLE = /Connection terminated|timeout exceeded when trying to connect/;
+
+/** Unreachable server (a Node network error such as ECONNREFUSED or ENOTFOUND), restarting server or full pool. */
+function isUnavailable(error: unknown, code: string | undefined): boolean {
+  const e = error as { message?: unknown; syscall?: unknown; cause?: { message?: unknown; syscall?: unknown } };
+  if (e.syscall !== undefined || e.cause?.syscall !== undefined) return true;
+  if (code !== undefined && (code.startsWith('08') || UNAVAILABLE_PG_CODES.has(code))) return true;
+  return POOL_UNAVAILABLE.test(`${String(e.message)} ${String(e.cause?.message)}`);
+}
+
+const sleep = (ms: number, { unref = false } = {}) =>
+  new Promise<void>((resolve) => {
+    const timer = setTimeout(resolve, ms);
+    if (unref) timer.unref();
+  });

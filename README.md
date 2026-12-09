@@ -12,7 +12,7 @@
 docker compose up --build
 ```
 
-Поднимутся Postgres, RabbitMQ (панель: http://localhost:15672, guest/guest) и сервис на http://localhost:3000. Миграции применяются при старте. Демо-игра сама создаёт турнир на неделю; боты игры — обычные игроки и получают очки во всех идущих турнирах. Роль игры требует демо-режима: задайте `TELEGRAM_BOT_TOKEN` (или `DEMO_DEV_AUTH=true` при `NODE_ENV=development`), иначе сервис не стартует.
+Поднимутся Postgres, RabbitMQ (панель: http://localhost:15672, guest/guest) и сервис на http://localhost:3000. Миграции применяются при старте. Демо-игра сама создаёт турнир на неделю; боты игры — обычные игроки и получают очки во всех идущих турнирах. Роль игры требует демо-режима: `TELEGRAM_BOT_TOKEN` для Mini App или `DEMO_DEV_AUTH=true` при `NODE_ENV=development` для входа без Telegram. Compose запускает локальный профиль с входом без Telegram, без этих настроек сервис с ролью игры не стартует.
 
 Проверить всё сквозным сценарием на запущенном стеке:
 
@@ -54,8 +54,8 @@ curl localhost:3000/tournaments/<id>/leaderboard -H 'X-Player-Id: alice'
 ```json
 {
   "tournamentId": "…",
-  "top": [{ "rank": 1, "playerId": "ann", "points": 50 }, { "rank": 2, "playerId": "bob", "points": 50 }],
-  "me": { "playerId": "alice", "points": 12, "rank": 109 }
+  "top": [{ "rank": 1, "playerId": "ann", "points": "50" }, { "rank": 2, "playerId": "bob", "points": "50" }],
+  "me": { "playerId": "alice", "points": "12", "rank": 109 }
 }
 ```
 
@@ -70,7 +70,7 @@ Exchange `bets` (topic), ключи `bet.settled` и `bet.rollback`, очере�
 { "betId": "b-1" }
 ```
 
-Суммы — десятичные строки или JSON-числа (не больше 12 цифр до точки и 8 после). Событие, которое нельзя обработать, лежит в DLQ с заголовком `x-reject-reason`.
+Суммы — десятичные строки или JSON-числа (не больше 12 цифр до точки и 8 после). Событие с ошибкой данных лежит в DLQ с заголовком `x-reject-reason`. Событие, которое не удалось обработать за 10 доставок, брокер переносит в DLQ сам, причина — в заголовке `x-death`.
 
 ## Тесты
 

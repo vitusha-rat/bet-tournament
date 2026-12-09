@@ -4,16 +4,17 @@ import { DB, type Db } from '../db/db.module.js';
 
 export const TOP_SIZE = 100;
 
+/** Points are a bigint sum and can exceed 2^53, so they travel as decimal strings. */
 export interface LeaderboardEntry {
   rank: number;
   playerId: string;
-  points: number;
+  points: string;
 }
 
 export interface Leaderboard {
   tournamentId: string;
   top: LeaderboardEntry[];
-  me: { playerId: string; points: number; rank: number | null } | null;
+  me: { playerId: string; points: string; rank: number | null } | null;
 }
 
 /** Order: more points first, then whoever reached the score earlier (event time), then playerId. */
@@ -33,7 +34,7 @@ export class LeaderboardService {
           WHERE tournament_id = ${tournamentId}
           ORDER BY points DESC NULLS LAST, reached_at, player_id
           LIMIT ${TOP_SIZE}`);
-        const top = rows.map((r, i) => ({ rank: i + 1, playerId: r.player_id, points: Number(r.points) }));
+        const top = rows.map((r, i) => ({ rank: i + 1, playerId: r.player_id, points: r.points }));
         if (!playerId) return { tournamentId, top, me: null };
 
         const inTop = top.find((e) => e.playerId === playerId);
@@ -53,7 +54,7 @@ export class LeaderboardService {
         return {
           tournamentId,
           top,
-          me: me ? { playerId, points: Number(me.points), rank: Number(me.rank) } : { playerId, points: 0, rank: null },
+          me: me ? { playerId, points: me.points, rank: Number(me.rank) } : { playerId, points: '0', rank: null },
         };
       },
       { isolationLevel: 'repeatable read', accessMode: 'read only' },

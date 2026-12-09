@@ -4,7 +4,8 @@ import { NestFactory } from '@nestjs/core';
 import type { StartedRabbitMQContainer } from '@testcontainers/rabbitmq';
 import amqplib from 'amqplib';
 import { AppModule } from '../../src/app.module.js';
-import { BETS_EXCHANGE, SCORING_DLQ } from '../../src/rabbit/topology.js';
+import { RabbitService, UnroutableError } from '../../src/rabbit/rabbit.service.js';
+import { BETS_EXCHANGE, SCORING_DLQ, SCORING_QUEUE } from '../../src/rabbit/topology.js';
 import { insertTournament, startPostgres, startRabbit, testConfig, type PgEnv } from './env.js';
 
 const ADMIN = 'test-admin-key-0123456789';
@@ -66,14 +67,16 @@ it('scores events from RabbitMQ and serves them on the leaderboard', async () =>
 
   const board = await eventually(async () => {
     const res = await fetch(`${base}/tournaments/${t}/leaderboard`, { headers: { 'X-Player-Id': 'bob' } });
-    const body = (await res.json()) as { top: { playerId: string; points: number }[]; me: unknown };
+    const body = (await res.json()) as { top: { playerId: string; points: string }[]; me: unknown };
     return body.top.length === 2 ? body : undefined;
   });
   expect(board.top).toEqual([
-    { rank: 1, playerId: 'alice', points: 54 },
-    { rank: 2, playerId: 'bob', points: 20 },
+    { rank: 1, playerId: 'alice', points: '54' },
+    { rank: 2, playerId: 'bob', points: '20' },
   ]);
-  expect(board.me).toEqual({ playerId: 'bob', points: 20, rank: 2 });
+  expect(board.me).toEqual({ playerId: 'bob', points: '20', rank: 2 });
+  const tooLong = await fetch(`${base}/tournaments/${t}/leaderboard`, { headers: { 'X-Player-Id': 'x'.repeat(129) } });
+  expect(tooLong.status).toBe(400);
 
   await publish('bet.rollback', JSON.stringify({ betId: 'q1' }));
   await eventually(async () => {
@@ -95,6 +98,30 @@ it('dead-letters bad events with a reason', async () => {
     return reasons.length >= 4 ? true : undefined;
   });
   expect(reasons.sort()).toEqual(['invalid_json', 'invalid_payload', 'settled_conflict', 'unknown_currency']);
+});
+
+it('refuses to report an unroutable publish as sent', async () => {
+  await expect(app.get(RabbitService).publish('bet.nowhere', { betId: 'x' })).rejects.toBeInstanceOf(UnroutableError);
+});
+
+it('resubscribes when the broker cancels the consumer', async () => {
+  const admin = await amqp.createChannel();
+  await admin.deleteQueue(SCORING_QUEUE);
+  await admin.close();
+  await eventually(async () => {
+    const probe = await amqp.createChannel();
+    probe.on('error', () => undefined);
+    const state = await probe.checkQueue(SCORING_QUEUE).catch(() => undefined);
+    await probe.close().catch(() => undefined);
+    return state && state.consumerCount === 1 ? true : undefined;
+  });
+
+  const t = await insertTournament(pgEnv.pool, '2026-03-01T00:00:00Z', '2026-04-01T00:00:00Z');
+  await publish('bet.settled', JSON.stringify({ betId: 'after-cancel', playerId: 'zoe', currency: 'USD', stake: '1', winAmount: '8', settledAt: '2026-03-02T00:00:00Z' }));
+  await eventually(async () => {
+    const body = (await (await fetch(`${base}/tournaments/${t}/leaderboard`)).json()) as { top: unknown[] };
+    return body.top.length === 1 ? true : undefined;
+  });
 });
 
 describe('tournaments API', () => {
@@ -133,5 +160,17 @@ describe('tournaments API', () => {
     expect(body.status).toBe('running');
     expect(body.name).toBe('live+');
     expect(new Date(body.endsAt) > new Date(endsAt)).toBe(true);
+  });
+
+  it('compares and returns dates with microseconds', async () => {
+    const micro = (iso: string, us: string) => iso.replace(/\.(\d{3})Z$/, `.$1${us}Z`);
+    const startsAt = micro(inMs(300), '100');
+    const res = await post({ name: 'micro', startsAt, endsAt: inMs(60_000) }, ADMIN);
+    const { id, startsAt: stored } = (await res.json()) as { id: string; startsAt: string };
+    expect(stored).toBe(startsAt);
+    await new Promise((r) => setTimeout(r, 500));
+
+    expect((await patch(id, { startsAt: micro(startsAt.replace(/\d{3}Z$/, 'Z'), '900') })).status).toBe(409);
+    expect((await patch(id, { startsAt })).status).toBe(200);
   });
 });

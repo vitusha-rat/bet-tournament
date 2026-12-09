@@ -1,4 +1,6 @@
 import { z } from 'zod';
+import { parseExactJson } from '../common/json.js';
+import { isoTimestamp } from '../common/time.js';
 
 const amount = z
   .union([z.number().finite().nonnegative(), z.string().regex(/^\d{1,12}(\.\d{1,8})?$/)])
@@ -11,7 +13,7 @@ function normalizeNumber(n: number): string | null {
   return Number(s) === n ? s : null;
 }
 
-const id = z.string().trim().min(1).max(128);
+const id = z.string().min(1).max(128).refine((v) => v.trim() === v, 'no surrounding whitespace');
 
 export const betSettledSchema = z
   .object({
@@ -20,17 +22,15 @@ export const betSettledSchema = z
     currency: z.string().regex(/^[A-Z]{3,5}$/),
     stake: amount.refine((v) => Number(v) > 0, 'stake must be positive'),
     winAmount: amount,
-    settledAt: z.iso.datetime({ offset: true }),
+    settledAt: isoTimestamp,
   });
 
 export const betRollbackSchema = z.object({ betId: id });
 
-/** JSON.parse that keeps numeric tokens as their exact source text, so 12.70 never passes through a float. */
-export function parseEventJson(raw: string): unknown {
-  return JSON.parse(raw, (_key, value: unknown, context?: { source?: string }) =>
-    typeof value === 'number' && context?.source !== undefined ? context.source : value,
-  );
-}
+const MONEY_FIELDS = new Set(['stake', 'winAmount']);
+
+/** Money keeps its exact source text; numeric ids stay numbers and fail validation instead of aliasing string ids. */
+export const parseEventJson = (raw: string): unknown => parseExactJson(raw, MONEY_FIELDS);
 
 export type BetSettled = z.infer<typeof betSettledSchema>;
 export type BetRollback = z.infer<typeof betRollbackSchema>;

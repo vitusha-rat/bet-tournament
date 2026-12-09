@@ -3,7 +3,7 @@ import { sql } from 'drizzle-orm';
 import { DB, type Db } from '../db/db.module.js';
 import { RabbitService } from '../rabbit/rabbit.service.js';
 import { RoutingKey } from '../rabbit/topology.js';
-import { iso } from './rounds.service.js';
+import { isoUtc } from '../common/time.js';
 
 const BATCH_ROUNDS = 20;
 const BATCH_ROLLBACKS = 100;
@@ -42,7 +42,7 @@ export class OutboxService {
 
   private async publishRounds(): Promise<number> {
     const { rows: rounds } = await this.db.execute<FinishedRound>(sql`
-      SELECT id, status, ${iso(sql`closes_at`)} AS closes_at
+      SELECT id, status, ${isoUtc(sql`closes_at`)} AS closes_at
       FROM game.rounds
       WHERE status IN ('resolved', 'cancelled') AND published_at IS NULL
       ORDER BY closes_at, id

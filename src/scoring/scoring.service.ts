@@ -1,7 +1,7 @@
 import { Inject, Injectable } from '@nestjs/common';
 import { sql } from 'drizzle-orm';
 import { APP_CONFIG, type AppConfig } from '../config/config.js';
-import { DB, type Db } from '../db/db.module.js';
+import { DB, type Db, type Tx } from '../db/db.module.js';
 import { CATALOG_LOCK_KEY } from '../tournaments/catalog-lock.js';
 import type { BetRollback, BetSettled } from './events.js';
 import { calculatePoints } from './points.js';
@@ -22,8 +22,6 @@ export class RetryLaterError extends Error {}
 export class InvariantError extends Error {}
 
 const MAX_CLOCK_SKEW_SECONDS = 60;
-
-type Tx = Parameters<Parameters<Db['transaction']>[0]>[0];
 
 interface StoredBet extends Record<string, unknown> {
   status: 'settled' | 'rolled_back';
@@ -107,7 +105,7 @@ export class ScoringService {
       const { rows: awards } = await tx.execute<{ tournament_id: string; points: string; settled_at: string }>(sql`
         SELECT tournament_id, points, settled_at FROM bet_awards WHERE bet_id = ${event.betId} ORDER BY tournament_id`);
       for (const award of awards) {
-        await this.revokeAward(tx, event.betId, playerId, award.tournament_id, Number(award.points), award.settled_at);
+        await this.revokeAward(tx, event.betId, playerId, award.tournament_id, award.points, award.settled_at);
       }
       return { kind: 'rolled_back', tournaments: awards.length };
     });
@@ -131,18 +129,18 @@ export class ScoringService {
   /**
    * Locks the score row first, so every following statement sees all committed awards of this player
    * (a single UPDATE with a subquery would mix a fresh row version with a stale snapshot).
+   * Points stay bigint in SQL: an aggregate can exceed 2^53.
    */
-  private async revokeAward(tx: Tx, betId: string, playerId: string, tournamentId: string, points: number, settledAt: string) {
-    const { rows } = await tx.execute<{ points: string; reached_at: string; is_latest: boolean }>(sql`
-      SELECT points, reached_at, reached_at = ${settledAt}::timestamptz AS is_latest
+  private async revokeAward(tx: Tx, betId: string, playerId: string, tournamentId: string, points: string, settledAt: string) {
+    const { rows } = await tx.execute<{ remaining: string; is_latest: boolean }>(sql`
+      SELECT (points - ${points}::bigint)::text AS remaining, reached_at = ${settledAt}::timestamptz AS is_latest
       FROM tournament_scores WHERE tournament_id = ${tournamentId} AND player_id = ${playerId}
       FOR UPDATE`);
     const score = rows[0];
-    const remaining = score ? Number(score.points) - points : -1;
-    if (!score || remaining < 0) throw new InvariantError(`score of ${playerId} in ${tournamentId} is below award ${betId}`);
+    if (!score || BigInt(score.remaining) < 0n) throw new InvariantError(`score of ${playerId} in ${tournamentId} is below award ${betId}`);
 
     await tx.execute(sql`DELETE FROM bet_awards WHERE bet_id = ${betId} AND tournament_id = ${tournamentId}`);
-    if (remaining === 0) {
+    if (score.remaining === '0') {
       await tx.execute(sql`DELETE FROM tournament_scores WHERE tournament_id = ${tournamentId} AND player_id = ${playerId}`);
       return;
     }
@@ -151,7 +149,7 @@ export class ScoringService {
              ORDER BY settled_at DESC NULLS LAST LIMIT 1)`
       : sql`reached_at`;
     await tx.execute(sql`
-      UPDATE tournament_scores SET points = ${remaining}, reached_at = ${reachedAt}
+      UPDATE tournament_scores SET points = ${score.remaining}::bigint, reached_at = ${reachedAt}
       WHERE tournament_id = ${tournamentId} AND player_id = ${playerId}`);
   }
 }

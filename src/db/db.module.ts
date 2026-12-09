@@ -1,10 +1,11 @@
-import { Global, Inject, Module, OnApplicationShutdown } from '@nestjs/common';
+import { Global, Inject, Logger, Module, OnApplicationShutdown } from '@nestjs/common';
 import { drizzle, type NodePgDatabase } from 'drizzle-orm/node-postgres';
 import pg from 'pg';
 import { APP_CONFIG, type AppConfig } from '../config/config.js';
 import * as schema from './schema.js';
 
 export type Db = NodePgDatabase<typeof schema>;
+export type Tx = Parameters<Parameters<Db['transaction']>[0]>[0];
 export const DB = Symbol('DB');
 const PG_POOL = Symbol('PG_POOL');
 
@@ -14,7 +15,12 @@ const PG_POOL = Symbol('PG_POOL');
     {
       provide: PG_POOL,
       inject: [APP_CONFIG],
-      useFactory: (config: AppConfig) => new pg.Pool({ connectionString: config.DATABASE_URL, max: config.DB_POOL_SIZE }),
+      useFactory: (config: AppConfig) => {
+        const pool = new pg.Pool({ connectionString: config.DATABASE_URL, max: config.DB_POOL_SIZE });
+        // An idle client dropped by the server emits 'error' on the pool; unhandled, it would crash the process.
+        pool.on('error', (error) => new Logger('Postgres').warn(`Idle client error: ${error.message}`));
+        return pool;
+      },
     },
     { provide: DB, inject: [PG_POOL], useFactory: (pool: pg.Pool): Db => drizzle(pool, { schema }) },
   ],

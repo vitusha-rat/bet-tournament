@@ -6,7 +6,8 @@ import { DB, type Db } from '../db/db.module.js';
 import { DEMO_TOURNAMENT_NAME } from '../game/demo-tournament.js';
 import type { CancelReason, Side } from '../game/payout.js';
 import { PRICE_FEED, type PriceFeed } from '../game/price-feed.js';
-import { iso, RoundsService } from '../game/rounds.service.js';
+import { isoUtc } from '../common/time.js';
+import { RoundsService } from '../game/rounds.service.js';
 import { RabbitService } from '../rabbit/rabbit.service.js';
 import { TournamentsService } from '../tournaments/tournaments.service.js';
 import { planBurst } from './burst.js';
@@ -209,7 +210,7 @@ export class DemoService {
     const { rows } = await this.db.execute<RoundRow>(sql`
       SELECT r.id, r.status, r.lock_price, r.close_price, r.winning_side, r.cancel_reason,
              clock_timestamp() < r.locks_at AS accepting,
-             ${iso(sql`r.opens_at`)} AS opens_at, ${iso(sql`r.locks_at`)} AS locks_at, ${iso(sql`r.closes_at`)} AS closes_at,
+             ${isoUtc(sql`r.opens_at`)} AS opens_at, ${isoUtc(sql`r.locks_at`)} AS locks_at, ${isoUtc(sql`r.closes_at`)} AS closes_at,
              coalesce(sum(b.stake) FILTER (WHERE b.side = 'up'), 0)::text AS pool_up,
              coalesce(sum(b.stake) FILTER (WHERE b.side = 'down'), 0)::text AS pool_down
       FROM (SELECT * FROM game.rounds ORDER BY opens_at DESC LIMIT 6) r
@@ -222,7 +223,7 @@ export class DemoService {
   private async myBets(playerId: string): Promise<MyBet[]> {
     const { rows } = await this.db.execute<BetRow>(sql`
       SELECT b.bet_id, b.round_id, b.side, b.stake, b.win_amount, r.status AS round_status,
-             b.rolled_back_at IS NOT NULL AS rolled_back, ${iso(sql`b.created_at`)} AS created_at
+             b.rolled_back_at IS NOT NULL AS rolled_back, ${isoUtc(sql`b.created_at`)} AS created_at
       FROM game.bets b JOIN game.rounds r ON r.id = b.round_id
       WHERE b.player_id = ${playerId}
       ORDER BY b.created_at DESC, b.bet_id DESC

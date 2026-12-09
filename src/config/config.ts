@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { parseExactJson } from '../common/json.js';
 
 const ROLES = ['api', 'consumer', 'game'] as const;
 export type Role = (typeof ROLES)[number];
@@ -7,15 +8,16 @@ const ratesSchema = z
   .string()
   .transform((raw, ctx) => {
     try {
-      return JSON.parse(raw) as unknown;
+      return parseExactJson(raw);
     } catch {
       ctx.addIssue({ code: 'custom', message: 'RATES_TO_USD must be JSON' });
       return z.NEVER;
     }
   })
-  .pipe(z.record(z.string().regex(/^[A-Z]{3,5}$/), z.union([z.number().positive(), z.string().regex(/^\d+(\.\d+)?$/)])))
+  // Ten fractional digits at most: bets.rate_to_usd is numeric(20,10), and points must follow the stored rate.
+  .pipe(z.record(z.string().regex(/^[A-Z]{3,5}$/), z.string().regex(/^\d{1,4}(\.\d{1,10})?$/, 'rate must be a decimal string with at most 10 fractional digits')))
   .refine((rates) => Object.values(rates).every((r) => Number(r) > 0 && Number(r) <= 1000), 'rates must be in (0, 1000]')
-  .transform((rates) => new Map(Object.entries(rates).map(([code, rate]) => [code, String(rate)])));
+  .transform((rates) => new Map(Object.entries(rates)));
 
 const envSchema = z.object({
   PORT: z.coerce.number().int().positive().default(3000),

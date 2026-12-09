@@ -32,7 +32,19 @@ export async function getTournament(api: string, id: string): Promise<Tournament
   return json<TournamentView>(await fetch(`${api}/tournaments/${id}`), 'get tournament');
 }
 
+interface WireBoard {
+  tournamentId: string;
+  top: { rank: number; playerId: string; points: string }[];
+  me: { playerId: string; points: string; rank: number | null } | null;
+}
+
+/** The API sends points as decimal strings (they can exceed 2^53); the checks here only use small values. */
 export async function getLeaderboard(api: string, id: string, playerId?: string): Promise<Leaderboard> {
   const res = await fetch(`${api}/tournaments/${id}/leaderboard`, { headers: playerId ? { 'x-player-id': playerId } : {} });
-  return json<Leaderboard>(res, 'get leaderboard');
+  const board = await json<WireBoard>(res, 'get leaderboard');
+  return {
+    tournamentId: board.tournamentId,
+    top: board.top.map((e) => ({ ...e, points: Number(e.points) })),
+    me: board.me && { ...board.me, points: Number(board.me.points) },
+  };
 }

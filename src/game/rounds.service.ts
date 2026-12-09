@@ -1,20 +1,17 @@
 import { randomUUID } from 'node:crypto';
 import { Inject, Injectable, Logger } from '@nestjs/common';
 import { sql, type SQL } from 'drizzle-orm';
+import { isoUtc } from '../common/time.js';
 import { APP_CONFIG, type AppConfig } from '../config/config.js';
-import { DB, type Db } from '../db/db.module.js';
+import { DB, type Db, type Tx } from '../db/db.module.js';
 import { botBets } from './bots.js';
 import { resolveRound, type CancelReason, type Side } from './payout.js';
 import { PRICE_FEED, type PriceFeed } from './price-feed.js';
-
-type Tx = Parameters<Parameters<Db['transaction']>[0]>[0];
 
 export const TICK_LOCK_KEY = 7_340_101;
 export const PRICE_GRACE_SECONDS = 15;
 export const MAX_BETS_PER_ROUND = 5;
 
-/** timestamptz as ISO-8601 in UTC, independent of the session time zone. */
-export const iso = (column: SQL) => sql`to_char(${column} AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')`;
 
 export class RoundClosedError extends Error {}
 export class BetLimitError extends Error {}
@@ -70,7 +67,7 @@ export class RoundsService {
       const { rows: inserted } = await tx.execute<{ created_at: string }>(sql`
         INSERT INTO game.bets (bet_id, round_id, player_id, side, stake)
         VALUES (${betId}, ${roundId}, ${playerId}, ${side}, ${stake})
-        RETURNING ${iso(sql`created_at`)} AS created_at`);
+        RETURNING ${isoUtc(sql`created_at`)} AS created_at`);
       return { betId, roundId: Number(roundId), side, stake, createdAt: inserted[0]!.created_at };
     });
   }

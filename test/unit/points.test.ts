@@ -34,6 +34,11 @@ describe('betSettledSchema', () => {
     expect(e.settledAt).toBe('2026-12-09T10:00:00.123456+03:00');
   });
 
+  it('keeps numeric ids as numbers, so they fail validation instead of aliasing string ids', () => {
+    const parsed = parseEventJson('{"betId":17,"stake":1.10}') as { betId: unknown; stake: unknown };
+    expect(parsed).toEqual({ betId: 17, stake: '1.10' });
+  });
+
   it.each([
     ['exponent notation', { stake: '1e3' }],
     ['above 10^12', { winAmount: '1000000000000' }],
@@ -43,6 +48,10 @@ describe('betSettledSchema', () => {
     ['lowercase currency', { currency: 'usd' }],
     ['no timezone', { settledAt: '2026-12-09T10:00:00' }],
     ['empty player', { playerId: ' ' }],
+    ['padded bet id', { betId: ' b1' }],
+    ['numeric bet id', { betId: 17 }],
+    ['year 0000', { settledAt: '0000-01-01T12:00:00Z' }],
+    ['nanoseconds', { settledAt: '2026-12-09T10:00:00.1234567Z' }],
   ])('rejects %s', (_name, patch) => {
     expect(betSettledSchema.safeParse({ ...base, ...patch }).success).toBe(false);
   });

@@ -142,6 +142,22 @@ describe('concurrency', () => {
   });
 });
 
+describe('large sums', () => {
+  it('keeps a score above 2^53 exact through a rollback', async () => {
+    const t = await insertTournament(env.pool, '2026-01-01T00:00:00Z', '2026-02-01T00:00:00Z');
+    const gold = new ScoringService(env.db, testConfig({ RATES_TO_USD: '{"XAU":"1000"}' }));
+    const big = { playerId: 'whale', currency: 'XAU', stake: '1', winAmount: '999999999999.001' };
+    for (let i = 0; i < 10; i++) await gold.settle(settled(big));
+    const small = settled({ ...big, winAmount: '1.001' });
+    await gold.settle(small);
+    expect((await score(env.pool, t, 'whale'))?.points).toBe('9999999999980011');
+
+    await gold.rollback({ betId: small.betId });
+    expect((await score(env.pool, t, 'whale'))?.points).toBe('9999999999980010');
+    expect((await leaderboard.get(t, 'whale')).me?.points).toBe('9999999999980010');
+  });
+});
+
 describe('leaderboard', () => {
   it('orders by points, then by who reached the score earlier, and ranks a player outside the top', async () => {
     const t = await insertTournament(env.pool, '2026-01-01T00:00:00Z', '2026-02-01T00:00:00Z');
@@ -156,14 +172,16 @@ describe('leaderboard', () => {
     const board = await leaderboard.get(t, 'last');
     expect(board.top).toHaveLength(100);
     expect(board.top.slice(0, 3)).toEqual([
-      { rank: 1, playerId: 'ann', points: 50 },
-      { rank: 2, playerId: 'bob', points: 50 },
-      { rank: 3, playerId: 'vova', points: 40 },
+      { rank: 1, playerId: 'ann', points: '50' },
+      { rank: 2, playerId: 'bob', points: '50' },
+      { rank: 3, playerId: 'vova', points: '40' },
     ]);
-    expect(board.me).toEqual({ playerId: 'last', points: 1, rank: 109 });
+    expect(board.me).toEqual({ playerId: 'last', points: '1', rank: 109 });
 
-    expect((await leaderboard.get(t, 'bob')).me).toEqual({ playerId: 'bob', points: 50, rank: 2 });
-    expect((await leaderboard.get(t, 'nobody')).me).toEqual({ playerId: 'nobody', points: 0, rank: null });
+    expect((await leaderboard.get(t, 'bob')).me).toEqual({ playerId: 'bob', points: '50', rank: 2 });
+    // Outside the top with the same points and time as others: playerId decides.
+    expect((await leaderboard.get(t, 'p104')).me).toEqual({ playerId: 'p104', points: '20', rank: 108 });
+    expect((await leaderboard.get(t, 'nobody')).me).toEqual({ playerId: 'nobody', points: '0', rank: null });
     expect((await leaderboard.get(t)).me).toBeNull();
   });
 });

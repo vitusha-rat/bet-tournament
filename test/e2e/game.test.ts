@@ -95,7 +95,7 @@ const round = async (id: number) =>
   (
     await env.pool.query<{ status: string; cancel_reason: string | null; published_at: Date | null; closes_iso: string }>(
       `SELECT status, cancel_reason, published_at,
-              to_char(closes_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS closes_iso
+              to_char(closes_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS closes_iso
        FROM game.rounds WHERE id = $1`,
       [id],
     )
