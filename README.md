@@ -87,8 +87,11 @@ E2E покрывают начисление по окнам, идемпотен�
 
 ```bash
 # deploy/.env.prod: DOMAIN, POSTGRES_PASSWORD, RABBITMQ_PASSWORD, ADMIN_API_KEY, TELEGRAM_BOT_TOKEN
-docker compose --env-file deploy/.env.prod -f docker-compose.yml -f deploy/compose.prod.yml up -d --build
+# пароли — только hex (openssl rand -hex 24): они подставляются в URL подключения
+deploy/compose.sh up -d --build --wait
 ```
+
+Все команды на сервере идут через `deploy/compose.sh` (`logs app`, `ps`, `down`): обычный `docker compose` поднимет локальный профиль. Пароли Postgres и RabbitMQ применяются при первом создании томов, смена пароля потом — через `ALTER USER` и `rabbitmqctl change_password`.
 
 Mini App открывается по адресу `https://<домен>/app/`, его же надо указать кнопкой меню бота в BotFather.
 

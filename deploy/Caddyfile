@@ -1,5 +1,7 @@
 {$DOMAIN} {
 	redir / /app/
+	header Strict-Transport-Security "max-age=31536000"
+	header X-Content-Type-Options nosniff
 	# No `encode`: compression would buffer the SSE price stream.
 	reverse_proxy app:3000
 }

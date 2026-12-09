@@ -1,4 +1,6 @@
-# Production override: docker compose --env-file deploy/.env.prod -f docker-compose.yml -f deploy/compose.prod.yml up -d --build
+# Production override; run it through deploy/compose.sh (adds both files and deploy/.env.prod).
+name: bet-tournament
+
 x-defaults: &defaults
   restart: unless-stopped
   logging:
@@ -11,27 +13,47 @@ services:
     environment:
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD}
     ports: !reset []
+    # Over TCP, so the entrypoint's temporary socket-only server on first start does not count as ready.
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U tournament"]
 
   rabbitmq:
     <<: *defaults
+    image: rabbitmq:4.3.8-alpine
     environment:
       RABBITMQ_DEFAULT_USER: tournament
       RABBITMQ_DEFAULT_PASS: ${RABBITMQ_PASSWORD:?set RABBITMQ_PASSWORD}
     ports: !reset []
-    volumes: [rabbitdata:/var/lib/rabbitmq]
+    volumes:
+      - rabbitdata:/var/lib/rabbitmq
+      - ./deploy/rabbitmq.conf:/etc/rabbitmq/conf.d/90-prod.conf:ro
     # A fixed node name keeps the queues in the volume across container re-creation.
     hostname: rabbitmq
+    # Each check boots an Erlang VM: rarely, on one vCPU.
+    healthcheck:
+      interval: 30s
+      start_period: 60s
+      start_interval: 5s
 
   app:
     <<: *defaults
     environment:
       NODE_ENV: production
       DEMO_DEV_AUTH: "false"
+      NODE_OPTIONS: --max-old-space-size=256
       DATABASE_URL: postgres://tournament:${POSTGRES_PASSWORD}@postgres:5432/tournament
       RABBITMQ_URL: amqp://tournament:${RABBITMQ_PASSWORD}@rabbitmq:5672
       ADMIN_API_KEY: ${ADMIN_API_KEY:?set ADMIN_API_KEY}
       TELEGRAM_BOT_TOKEN: ${TELEGRAM_BOT_TOKEN:?set TELEGRAM_BOT_TOKEN}
     ports: !reset []
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:3000/health"]
+      interval: 15s
+      timeout: 5s
+      start_period: 60s
+      start_interval: 3s
+    # Longer than the consumer's 15-second drain.
+    stop_grace_period: 25s
 
   caddy:
     <<: *defaults
@@ -43,7 +65,8 @@ services:
       - ./deploy/Caddyfile:/etc/caddy/Caddyfile:ro
       - caddy_data:/data
       - caddy_config:/config
-    depends_on: [app]
+    depends_on:
+      app: { condition: service_healthy }
 
 volumes:
   rabbitdata:
