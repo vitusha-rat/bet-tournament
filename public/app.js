@@ -155,9 +155,8 @@ function pollError(err) {
 function playerLabel(playerId, myId) {
   if (playerId === myId) return { text: 'Вы', bot: false };
   if (playerId.startsWith('bot:')) return { text: playerId.slice(4) || 'Игрок', bot: true };
-  const digits = playerId.replace(/\D/g, '');
-  const tail = (digits || playerId).slice(-4);
-  return { text: 'Игрок ' + tail, bot: false };
+  if (playerId.startsWith('tg:')) return { text: 'Игрок ' + playerId.slice(-4), bot: false };
+  return { text: playerId.length > 18 ? playerId.slice(0, 17) + '…' : playerId, bot: false };
 }
 
 /* ---------- ключевой список без мерцания ---------- */

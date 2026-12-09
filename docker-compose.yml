@@ -5,7 +5,7 @@ services:
       POSTGRES_USER: tournament
       POSTGRES_PASSWORD: tournament
       POSTGRES_DB: tournament
-    ports: ["5432:5432"]
+    ports: ["127.0.0.1:${POSTGRES_PORT:-5432}:5432"]
     volumes: [pgdata:/var/lib/postgresql]
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U tournament"]
@@ -15,7 +15,7 @@ services:
 
   rabbitmq:
     image: rabbitmq:4.3.8-management-alpine
-    ports: ["5672:5672", "15672:15672"]
+    ports: ["127.0.0.1:${RABBITMQ_PORT:-5672}:5672", "127.0.0.1:${RABBITMQ_UI_PORT:-15672}:15672"]
     healthcheck:
       test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
       interval: 5s
@@ -30,7 +30,7 @@ services:
       RABBITMQ_URL: amqp://guest:guest@rabbitmq:5672
       ADMIN_API_KEY: ${ADMIN_API_KEY:-local-admin-key-change-me}
       RATES_TO_USD: '{"USD":1,"EUR":1.08,"GBP":1.27,"USDT":1,"RUB":0.011}'
-    ports: ["3000:3000"]
+    ports: ["127.0.0.1:${APP_PORT:-3000}:3000"]
     depends_on:
       postgres: { condition: service_healthy }
       rabbitmq: { condition: service_healthy }
