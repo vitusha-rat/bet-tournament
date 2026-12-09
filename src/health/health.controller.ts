@@ -1,8 +1,11 @@
 import { Controller, Get, Inject, ServiceUnavailableException } from '@nestjs/common';
 import { sql } from 'drizzle-orm';
+import { SkipRateLimit } from '../common/rate-limit.js';
 import { DB, type Db } from '../db/db.module.js';
 import { RabbitService } from '../rabbit/rabbit.service.js';
 
+/** Not rate-limited: Docker polls it, and it only runs SELECT 1. */
+@SkipRateLimit()
 @Controller('health')
 export class HealthController {
   constructor(

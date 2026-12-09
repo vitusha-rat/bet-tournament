@@ -39,6 +39,10 @@ const envSchema = z.object({
   GAME_FEE: z.coerce.number().min(0).max(0.5).default(0.05),
   GAME_BOTS_MIN: z.coerce.number().int().min(0).default(3),
   GAME_BOTS_MAX: z.coerce.number().int().min(0).default(6),
+  // Reverse proxies in front of the app whose X-Forwarded-For is trusted; 0 without a proxy, or anyone can fake their IP.
+  TRUST_PROXY_HOPS: z.coerce.number().int().min(0).max(5).default(0),
+  RATE_LIMIT_PER_SECOND: z.coerce.number().int().positive().default(30),
+  RATE_LIMIT_PER_MINUTE: z.coerce.number().int().positive().default(900),
 });
 
 export type AppConfig = z.infer<typeof envSchema>;

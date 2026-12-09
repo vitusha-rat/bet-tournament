@@ -11,6 +11,7 @@ async function bootstrap(): Promise<void> {
   await runMigrations(config.DATABASE_URL);
   const app = await NestFactory.create<NestExpressApplication>(AppModule.forRoot(config), { bufferLogs: false });
   app.disable('x-powered-by');
+  if (config.TRUST_PROXY_HOPS > 0) app.set('trust proxy', config.TRUST_PROXY_HOPS);
   app.enableShutdownHooks();
   if (config.ROLES.includes('api')) {
     await app.listen(config.PORT);

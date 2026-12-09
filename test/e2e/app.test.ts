@@ -174,3 +174,22 @@ describe('tournaments API', () => {
     expect((await patch(id, { startsAt })).status).toBe(200);
   });
 });
+
+it('rate-limits clients by IP but never the health check', async () => {
+  const config = testConfig({ DATABASE_URL: pgEnv.url, RABBITMQ_URL: rabbit.getAmqpUrl(), ROLES: 'api', RATE_LIMIT_PER_SECOND: '3' });
+  const limited = await NestFactory.create(AppModule.forRoot(config), { logger: ['error'] });
+  await limited.listen(0);
+  await limited.get(RabbitService).ready();
+  try {
+    const url = await limited.getUrl();
+    const statuses = await Promise.all(Array.from({ length: 6 }, () => fetch(`${url}/tournaments`).then((r) => r.status)));
+    expect(statuses.filter((s) => s === 200)).toHaveLength(3);
+    const rejected = await fetch(`${url}/tournaments`);
+    expect(rejected.status).toBe(429);
+    expect(await rejected.json()).toMatchObject({ message: 'Слишком много запросов, подождите немного' });
+    const health = await Promise.all(Array.from({ length: 6 }, () => fetch(`${url}/health`).then((r) => r.status)));
+    expect(health.every((s) => s === 200)).toBe(true);
+  } finally {
+    await limited.close();
+  }
+});

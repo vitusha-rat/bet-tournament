@@ -93,7 +93,7 @@ deploy/compose.sh up -d --build --wait
 
 Все команды на сервере идут через `deploy/compose.sh` (`logs app`, `ps`, `down`): обычный `docker compose` поднимет локальный профиль. Пароли Postgres и RabbitMQ применяются при первом создании томов, смена пароля потом — через `ALTER USER` и `rabbitmqctl change_password`.
 
-Mini App открывается по адресу `https://<домен>/app/`, его же надо указать кнопкой меню бота в BotFather.
+API ограничивает частоту запросов с одного IP (подробно в DECISIONS §17). Mini App открывается по адресу `https://<домен>/app/`, его же надо указать кнопкой меню бота в BotFather.
 
 ## Производительность
 
