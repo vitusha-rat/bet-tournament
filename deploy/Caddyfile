@@ -1,0 +1,5 @@
+{$DOMAIN} {
+	redir / /app/
+	# No `encode`: compression would buffer the SSE price stream.
+	reverse_proxy app:3000
+}

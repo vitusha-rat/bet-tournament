@@ -1,0 +1,51 @@
+# Production override: docker compose --env-file deploy/.env.prod -f docker-compose.yml -f deploy/compose.prod.yml up -d --build
+x-defaults: &defaults
+  restart: unless-stopped
+  logging:
+    driver: json-file
+    options: { max-size: 10m, max-file: "3" }
+
+services:
+  postgres:
+    <<: *defaults
+    environment:
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD}
+    ports: !reset []
+
+  rabbitmq:
+    <<: *defaults
+    environment:
+      RABBITMQ_DEFAULT_USER: tournament
+      RABBITMQ_DEFAULT_PASS: ${RABBITMQ_PASSWORD:?set RABBITMQ_PASSWORD}
+    ports: !reset []
+    volumes: [rabbitdata:/var/lib/rabbitmq]
+    # A fixed node name keeps the queues in the volume across container re-creation.
+    hostname: rabbitmq
+
+  app:
+    <<: *defaults
+    environment:
+      NODE_ENV: production
+      DEMO_DEV_AUTH: "false"
+      DATABASE_URL: postgres://tournament:${POSTGRES_PASSWORD}@postgres:5432/tournament
+      RABBITMQ_URL: amqp://tournament:${RABBITMQ_PASSWORD}@rabbitmq:5672
+      ADMIN_API_KEY: ${ADMIN_API_KEY:?set ADMIN_API_KEY}
+      TELEGRAM_BOT_TOKEN: ${TELEGRAM_BOT_TOKEN:?set TELEGRAM_BOT_TOKEN}
+    ports: !reset []
+
+  caddy:
+    <<: *defaults
+    image: caddy:2.11.9-alpine
+    environment:
+      DOMAIN: ${DOMAIN:?set DOMAIN}
+    ports: ["80:80", "443:443", "443:443/udp"]
+    volumes:
+      - ./deploy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    depends_on: [app]
+
+volumes:
+  rabbitdata:
+  caddy_data:
+  caddy_config:

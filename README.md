@@ -81,6 +81,17 @@ npm run test:e2e    # Postgres и RabbitMQ в Testcontainers, нужен Docker
 
 E2E покрывают начисление по окнам, идемпотентность, конфликт, откат в обоих порядках, параллельную обработку с дублями и откатами, ранг и ничьи, путь через брокер до HTTP, DLQ с причинами и правила API турниров.
 
+## Выкат
+
+Продакшен — тот же compose с файлом `deploy/compose.prod.yml` поверх: Caddy выпускает сертификат и проксирует HTTPS, Postgres, RabbitMQ и сервис наружу не открыты, вход без Telegram выключен. Секреты лежат в `deploy/.env.prod` на сервере (в git не попадает):
+
+```bash
+# deploy/.env.prod: DOMAIN, POSTGRES_PASSWORD, RABBITMQ_PASSWORD, ADMIN_API_KEY, TELEGRAM_BOT_TOKEN
+docker compose --env-file deploy/.env.prod -f docker-compose.yml -f deploy/compose.prod.yml up -d --build
+```
+
+Mini App открывается по адресу `https://<домен>/app/`, его же надо указать кнопкой меню бота в BotFather.
+
 ## Производительность
 
 Замеры пропускной способности и скорости лидерборда на 10 тыс., 100 тыс. и 1 млн игроков — в [docs/benchmarks.md](docs/benchmarks.md).
