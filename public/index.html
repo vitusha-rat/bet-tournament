@@ -1,0 +1,121 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no">
+<meta name="color-scheme" content="light dark">
+<title>Турнир на ставках</title>
+<link rel="stylesheet" href="styles.css">
+<script src="https://telegram.org/js/telegram-web-app.js"></script>
+</head>
+<body>
+<div id="gate" class="gate" hidden>
+  <div class="gate-card">
+    <h1>Откройте через бота в Telegram</h1>
+    <p>Это мини-приложение работает только внутри Telegram. Найдите бота турнира и нажмите кнопку «Играть».</p>
+  </div>
+</div>
+
+<main id="app" class="app" hidden>
+  <header class="card head">
+    <div class="head-top">
+      <h1 id="tName" class="t-name">Турнир</h1>
+      <span id="tLeft" class="t-left"></span>
+    </div>
+    <div class="me-line">
+      <span id="meName" class="me-name">Вы</span>
+      <span class="me-stat"><b id="mePoints">0</b> очков</span>
+      <span class="me-stat">место <b id="meRank">—</b></span>
+    </div>
+  </header>
+
+  <section class="card round" aria-labelledby="roundTitle">
+    <div class="row between">
+      <h2 id="roundTitle">Новый раунд</h2>
+      <span id="openTimer" class="timer">—</span>
+    </div>
+    <div class="phase" id="openPhase">Приём ставок</div>
+    <div class="price-row">
+      <span class="muted">Цена BTC</span>
+      <b id="price" class="price">—</b>
+    </div>
+    <div class="pool" id="poolBar" role="img" aria-label="Банк">
+      <div class="pool-up" id="poolUp"></div>
+      <div class="pool-down" id="poolDown"></div>
+    </div>
+    <div class="pool-legend">
+      <div class="up-text"><span id="poolUpAmt">0 USD</span><small id="oddsUp">выплата —</small></div>
+      <div class="down-text right"><span id="poolDownAmt">0 USD</span><small id="oddsDown">выплата —</small></div>
+    </div>
+
+    <div class="chips" id="chips" role="group" aria-label="Сумма ставки"></div>
+
+    <div class="bet-btns">
+      <button type="button" id="btnUp" class="bet up"><span class="arrow" aria-hidden="true">▲</span><span>Вверх</span></button>
+      <button type="button" id="btnDown" class="bet down"><span class="arrow" aria-hidden="true">▼</span><span>Вниз</span></button>
+    </div>
+    <p id="betHint" class="hint"></p>
+  </section>
+
+  <section class="card live" id="liveCard" hidden aria-labelledby="liveTitle">
+    <div class="row between">
+      <h2 id="liveTitle">Идёт раунд</h2>
+      <span id="liveTimer" class="timer">—</span>
+    </div>
+    <div class="live-grid">
+      <div><span class="muted">Цена фиксации</span><b id="lockPrice">—</b></div>
+      <div><span class="muted">Сейчас</span><b id="livePrice">—</b></div>
+      <div><span class="muted">Сдвиг</span><b id="liveDelta">—</b></div>
+    </div>
+    <p class="hint">Ставки на этот раунд уже приняты. Результат будет, когда придёт цена закрытия.</p>
+  </section>
+
+  <section class="card last" id="lastCard" hidden>
+    <h2>Прошлый раунд</h2>
+    <p id="lastText"></p>
+  </section>
+
+  <section class="card actions" aria-labelledby="actTitle">
+    <h2 id="actTitle">Проверка очков</h2>
+    <div class="act-btns">
+      <button type="button" id="btnRollback" class="ghost">Откатить последнюю</button>
+      <button type="button" id="btnBurst" class="ghost">Залп ставок</button>
+    </div>
+    <p id="burstResult" class="hint" aria-live="polite">«Залп» отправляет около 40 событий сразу, с повторами и откатами. Очки не должны задвоиться.</p>
+  </section>
+
+  <section class="card" aria-labelledby="betsTitle">
+    <h2 id="betsTitle">Мои ставки</h2>
+    <ul id="bets" class="bets"></ul>
+    <p id="betsEmpty" class="hint">Ставок пока нет. Выберите сумму и сторону.</p>
+  </section>
+
+  <section class="card board" aria-labelledby="lbTitle">
+    <div class="row between">
+      <h2 id="lbTitle">Лидерборд</h2>
+      <span class="muted small">топ-100</span>
+    </div>
+    <ol id="lb" class="lb"></ol>
+    <p id="lbEmpty" class="hint">Пока никто не набрал очков.</p>
+  </section>
+
+  <details class="card rules">
+    <summary>Как считаются очки</summary>
+    <p>Очки равны чистому выигрышу в долларах, дробная часть отбрасывается. При равных очках выше тот, кто набрал их раньше.</p>
+    <p>Раунд идёт минуту: 30 секунд приём ставок, потом 30 секунд ожидания цены закрытия. Выигравшие делят весь банк, из него берётся комиссия 5%.</p>
+  </details>
+  <div class="spacer"></div>
+</main>
+
+<div id="myPlate" class="plate" hidden>
+  <span class="plate-label">Моё место</span>
+  <span class="plate-rank" id="plateRank">—</span>
+  <span class="plate-name">Вы</span>
+  <span class="plate-points" id="platePoints">0</span>
+</div>
+
+<div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
+
+<script type="module" src="app.js"></script>
+</body>
+</html>
