@@ -28,7 +28,9 @@ const envSchema = z.object({
     .pipe(z.array(z.enum(ROLES)).min(1)),
   RATES_TO_USD: ratesSchema,
   ADMIN_API_KEY: z.string().min(16),
+  NODE_ENV: z.string().default('development'),
   TELEGRAM_BOT_TOKEN: z.string().optional(),
+  DEMO_DEV_AUTH: z.stringbool().default(false),
   CONSUMER_PREFETCH: z.coerce.number().int().positive().default(50),
   DB_POOL_SIZE: z.coerce.number().int().positive().default(10),
   GAME_ROUND_SECONDS: z.coerce.number().int().min(5).default(30),
@@ -46,5 +48,9 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
   }
   return parsed.data;
 }
+
+/** Demo endpoints exist only with a bot token or local dev auth (never in production). */
+export const demoDevAuth = (config: AppConfig): boolean => config.DEMO_DEV_AUTH && config.NODE_ENV !== 'production';
+export const demoEnabled = (config: AppConfig): boolean => Boolean(config.TELEGRAM_BOT_TOKEN) || demoDevAuth(config);
 
 export const APP_CONFIG = Symbol('APP_CONFIG');

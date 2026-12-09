@@ -1,0 +1,1 @@
+ALTER TABLE "game"."bets" ADD COLUMN "rolled_back_at" timestamp(6) with time zone;
