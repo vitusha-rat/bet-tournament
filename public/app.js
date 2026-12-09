@@ -1,34 +1,33 @@
 const STATE_EVERY_MS = 2000;
 const BOARD_EVERY_MS = 3000;
 const TOAST_MS = 3800;
+const RESULT_MS = 12000;
 const AMOUNTS = [1, 5, 10, 25, 50, 100];
+const CANDLE_MS = 10000;
+const CHART_SPAN_MS = 3 * 60000;
 
-const tg = window.Telegram && window.Telegram.WebApp ? window.Telegram.WebApp : null;
-const initData = tg && tg.initData ? tg.initData : '';
+// telegram-web-app.js also defines WebApp in a plain browser; it counts only when Telegram passed initData.
+const webApp = window.Telegram && window.Telegram.WebApp ? window.Telegram.WebApp : null;
+const initData = webApp && webApp.initData ? webApp.initData : '';
+const tg = initData ? webApp : null;
 const devId = new URLSearchParams(location.search).get('dev');
 
 const $ = (id) => document.getElementById(id);
 const el = {
-  gate: $('gate'), app: $('app'),
-  tName: $('tName'), tLeft: $('tLeft'), meName: $('meName'), mePoints: $('mePoints'), meRank: $('meRank'),
-  roundTitle: $('roundTitle'), openTimer: $('openTimer'), openPhase: $('openPhase'), price: $('price'),
+  gate: $('gate'), app: $('app'), game: $('screenGame'), places: $('screenPlaces'),
+  chart: $('chart'), chartRoom: $('chartRoom'),
+  tName: $('tName'), tLeft: $('tLeft'), meChip: $('meChip'), mePoints: $('mePoints'), meRank: $('meRank'),
+  price: $('price'), stage: $('stage'), stageText: $('stageText'), stageTimer: $('stageTimer'),
+  result: $('result'), resultIcon: $('resultIcon'), resultTitle: $('resultTitle'), resultSub: $('resultSub'),
   poolBar: $('poolBar'), poolUp: $('poolUp'), poolDown: $('poolDown'),
   poolUpAmt: $('poolUpAmt'), poolDownAmt: $('poolDownAmt'), oddsUp: $('oddsUp'), oddsDown: $('oddsDown'),
-  chips: $('chips'), btnUp: $('btnUp'), btnDown: $('btnDown'), betHint: $('betHint'),
-  liveCard: $('liveCard'), liveTimer: $('liveTimer'), lockPrice: $('lockPrice'), livePrice: $('livePrice'), liveDelta: $('liveDelta'),
-  lastCard: $('lastCard'), lastText: $('lastText'),
-  btnRollback: $('btnRollback'), btnBurst: $('btnBurst'), burstResult: $('burstResult'),
-  bets: $('bets'), lb: $('lb'), plate: $('myPlate'), plateRank: $('plateRank'), platePoints: $('platePoints'),
-  toast: $('toast'),
+  chips: $('chips'), btnUp: $('btnUp'), btnDown: $('btnDown'), btnRollback: $('btnRollback'), btnBurst: $('btnBurst'),
+  tNamePlaces: $('tNamePlaces'), myRankBig: $('myRankBig'), myPointsBig: $('myPointsBig'),
+  lb: $('lb'), lbEmpty: $('lbEmpty'), bets: $('bets'), betsEmpty: $('betsEmpty'),
+  tabs: document.querySelectorAll('.tab'), tabRank: $('tabRank'), toast: $('toast'),
 };
 
-const model = {
-  state: null,
-  board: null,
-  clockOffset: 0,
-  amount: 10,
-  busy: false,
-};
+const model = { state: null, board: null, clockOffset: 0, amount: 10, busy: false, tab: 'game' };
 
 const nf = new Intl.NumberFormat('ru-RU');
 const money = (v) => {
@@ -36,17 +35,27 @@ const money = (v) => {
   if (!Number.isFinite(n)) return '—';
   return '$' + n.toLocaleString('ru-RU', { minimumFractionDigits: Number.isInteger(n) ? 0 : 2, maximumFractionDigits: 2 });
 };
-const price = (v) => {
-  const n = Number(v);
-  return Number.isFinite(n) ? '$' + n.toLocaleString('ru-RU', { minimumFractionDigits: 2, maximumFractionDigits: 2 }) : '—';
-};
+const usd = (n) => '$' + n.toLocaleString('ru-RU', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 const now = () => Date.now() + model.clockOffset;
+const plural = (n, one, few, many) => {
+  const a = Math.abs(n) % 100;
+  const b = a % 10;
+  if (a > 10 && a < 20) return many;
+  if (b === 1) return one;
+  return b >= 2 && b <= 4 ? few : many;
+};
+const pointsWord = (n) => plural(Number(n), 'очко', 'очка', 'очков');
 
 function setText(node, text) {
   if (node.textContent !== text) node.textContent = text;
 }
 function setClass(node, name, on) {
   if (node.classList.contains(name) !== on) node.classList.toggle(name, on);
+}
+function restartAnimation(node, name) {
+  node.classList.remove(name);
+  void node.offsetWidth;
+  node.classList.add(name);
 }
 
 function haptic(kind, type) {
@@ -58,45 +67,13 @@ function haptic(kind, type) {
   } catch { /* вне Telegram */ }
 }
 
-/* ---------- Telegram / тема ---------- */
-
-function applyTheme() {
-  const root = document.documentElement;
-  const dark = tg && tg.colorScheme ? tg.colorScheme === 'dark' : matchMedia('(prefers-color-scheme: dark)').matches;
-  root.dataset.scheme = dark ? 'dark' : 'light';
-  const p = (tg && tg.themeParams) || {};
-  const map = {
-    '--bg': p.secondary_bg_color || p.bg_color,
-    '--card': p.section_bg_color || p.bg_color,
-    '--text': p.text_color,
-    '--hint': p.hint_color,
-    '--accent': p.button_color,
-    '--accent-text': p.button_text_color,
-  };
-  for (const [name, value] of Object.entries(map)) {
-    if (value) root.style.setProperty(name, value);
-    else root.style.removeProperty(name);
-  }
-  try {
-    const bg = getComputedStyle(root).getPropertyValue('--bg').trim();
-    if (tg && bg) { tg.setBackgroundColor(bg); tg.setHeaderColor(bg); }
-  } catch { /* старые клиенты */ }
-}
-
-if (tg) {
-  try { tg.ready(); tg.expand(); } catch { /* ignore */ }
-  tg.onEvent && tg.onEvent('themeChanged', applyTheme);
-}
-applyTheme();
-matchMedia('(prefers-color-scheme: dark)').addEventListener('change', applyTheme);
+/* ---------- сеть ---------- */
 
 function authHeader() {
   if (initData) return 'tma ' + initData;
   if (devId) return 'dev ' + devId;
   return '';
 }
-
-/* ---------- сеть и уведомления ---------- */
 
 let toastTimer = 0;
 function toast(text, isError) {
@@ -114,7 +91,7 @@ class ApiError extends Error {
 function fallbackMessage(status) {
   if (status === 401) return 'Не удалось войти. Откройте приложение заново через бота';
   if (status === 404) return 'Ничего не найдено';
-  if (status === 409) return 'Действие сейчас недоступно';
+  if (status === 409) return 'Приём ставок на этот раунд уже закрыт';
   if (status === 429) return 'Слишком часто, подождите немного';
   return 'Ошибка сервера, попробуйте ещё раз';
 }
@@ -150,172 +127,302 @@ function pollError(err) {
   }
 }
 
-/* ---------- имена ---------- */
+/* ---------- свечной график ---------- */
 
-function playerLabel(playerId, myId) {
-  if (playerId === myId) return { text: 'Вы', bot: false };
-  if (playerId.startsWith('bot:')) return { text: playerId.slice(4) || 'Игрок', bot: true };
-  if (playerId.startsWith('tg:')) return { text: 'Игрок ' + playerId.slice(-4), bot: false };
-  return { text: playerId.length > 18 ? playerId.slice(0, 17) + '…' : playerId, bot: false };
-}
+const chart = (() => {
+  const canvas = el.chart;
+  const ctx = canvas.getContext('2d');
+  const colors = {};
+  let candles = [];
+  let lock = null;
+  let shownClose = null;
+  let yLo = null;
+  let yHi = null;
+  let w = 0;
+  let h = 0;
+  let dpr = 1;
 
-/* ---------- ключевой список без мерцания ---------- */
-
-function syncList(container, items, keyOf, store, create, update) {
-  const keep = new Set(items.map(keyOf));
-  for (const [key, row] of store) {
-    if (!keep.has(key)) { row.el.remove(); store.delete(key); }
+  function readColors() {
+    const css = getComputedStyle(document.documentElement);
+    for (const name of ['up', 'down', 'hint', 'line', 'accent', 'bg']) colors[name] = css.getPropertyValue('--' + name).trim();
   }
-  items.forEach((item, i) => {
-    const key = keyOf(item);
-    let row = store.get(key);
-    if (!row) { row = create(item); store.set(key, row); }
-    update(row, item);
-    const at = container.children[i];
-    if (at !== row.el) container.insertBefore(row.el, at || null);
+
+  function resize() {
+    dpr = Math.min(window.devicePixelRatio || 1, 3);
+    w = canvas.clientWidth;
+    h = canvas.clientHeight;
+    canvas.width = Math.round(w * dpr);
+    canvas.height = Math.round(h * dpr);
+  }
+
+  function setData(next, lockPrice) {
+    candles = next.map((c) => ({ t: Date.parse(c.at), o: +c.open, h: +c.high, l: +c.low, c: +c.close }));
+    lock = lockPrice ? Number(lockPrice) : null;
+    if (shownClose === null && candles.length) shownClose = candles[candles.length - 1].c;
+  }
+
+  // The plot fills the free room between the price block and the bet card.
+  function area() {
+    const top = el.chartRoom.offsetTop + 4;
+    const bottom = el.chartRoom.offsetTop + el.chartRoom.offsetHeight - 8;
+    return { top, bottom, left: 12, right: w - 78 };
+  }
+
+  function frame() {
+    requestAnimationFrame(frame);
+    if (model.tab !== 'game' || !w) return;
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.clearRect(0, 0, w, h);
+    if (!candles.length) return;
+
+    const a = area();
+    const tNow = now();
+    const t0 = tNow - CHART_SPAN_MS;
+    const tEnd = tNow + CANDLE_MS * 1.5;
+    const x = (t) => a.left + ((t - t0) / (tEnd - t0)) * (a.right - a.left);
+    const visible = candles.filter((c) => c.t + CANDLE_MS >= t0);
+    if (!visible.length) return;
+
+    const last = candles[candles.length - 1];
+    shownClose += (last.c - shownClose) * 0.12;
+
+    let lo = Math.min(...visible.map((c) => c.l), shownClose);
+    let hi = Math.max(...visible.map((c) => c.h), shownClose);
+    if (lock !== null) { lo = Math.min(lo, lock); hi = Math.max(hi, lock); }
+    const pad = Math.max((hi - lo) * 0.15, 6);
+    lo -= pad; hi += pad;
+    yLo = yLo === null ? lo : yLo + (lo - yLo) * 0.08;
+    yHi = yHi === null ? hi : yHi + (hi - yHi) * 0.08;
+    const y = (v) => a.bottom - ((v - yLo) / (yHi - yLo)) * (a.bottom - a.top);
+
+    grid(a, y);
+
+    const slot = ((a.right - a.left) * CANDLE_MS) / (tEnd - t0);
+    const bodyW = Math.max(3, slot * 0.62);
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(0, a.top - 4, a.right, a.bottom - a.top + 8);
+    ctx.clip();
+    for (const c of visible) {
+      const isLast = c === last;
+      const close = isLast ? shownClose : c.c;
+      const high = isLast ? Math.max(c.h, close) : c.h;
+      const low = isLast ? Math.min(c.l, close) : c.l;
+      const cx = x(c.t + CANDLE_MS / 2);
+      ctx.strokeStyle = ctx.fillStyle = close >= c.o ? colors.up : colors.down;
+      ctx.globalAlpha = Math.min(1, 0.25 + (cx - a.left) / 60);
+      ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      ctx.moveTo(cx, y(high));
+      ctx.lineTo(cx, y(low));
+      ctx.stroke();
+      const top = y(Math.max(c.o, close));
+      const bh = Math.max(2, y(Math.min(c.o, close)) - top);
+      roundRect(cx - bodyW / 2, top, bodyW, bh, Math.min(3, bodyW / 3));
+      ctx.fill();
+    }
+    ctx.restore();
+
+    if (lock !== null) priceLine(a, y(lock), colors.accent, 'Фиксация ' + usd(lock));
+    const upNow = lock === null ? shownClose >= last.o : shownClose >= lock;
+    priceTag(a, y(shownClose), upNow ? colors.up : colors.down, usd(shownClose));
+  }
+
+  function grid(a, y) {
+    const step = niceStep((yHi - yLo) / 4);
+    ctx.font = '11px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
+    ctx.textBaseline = 'middle';
+    ctx.textAlign = 'left';
+    for (let v = Math.ceil(yLo / step) * step; v < yHi; v += step) {
+      const yy = Math.round(y(v)) + 0.5;
+      if (yy < a.top + 8 || yy > a.bottom - 8) continue;
+      ctx.strokeStyle = colors.line;
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.moveTo(a.left, yy);
+      ctx.lineTo(a.right, yy);
+      ctx.stroke();
+      ctx.fillStyle = colors.hint;
+      ctx.fillText(nf.format(Math.round(v)), a.right + 8, yy);
+    }
+  }
+
+  function priceLine(a, yy, color, label) {
+    ctx.save();
+    ctx.strokeStyle = color;
+    ctx.lineWidth = 1.2;
+    ctx.setLineDash([5, 5]);
+    ctx.beginPath();
+    ctx.moveTo(a.left, yy);
+    ctx.lineTo(a.right, yy);
+    ctx.stroke();
+    ctx.restore();
+    ctx.font = '600 11px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'bottom';
+    ctx.fillStyle = color;
+    ctx.fillText(label, a.left + 2, yy - 4);
+  }
+
+  function priceTag(a, yy, color, label) {
+    ctx.save();
+    ctx.strokeStyle = color;
+    ctx.globalAlpha = 0.6;
+    ctx.setLineDash([2, 4]);
+    ctx.beginPath();
+    ctx.moveTo(a.left, yy);
+    ctx.lineTo(a.right, yy);
+    ctx.stroke();
+    ctx.restore();
+    ctx.font = '700 11px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
+    const tw = ctx.measureText(label).width + 12;
+    const bx = Math.min(a.right + 4, w - tw - 4);
+    ctx.fillStyle = color;
+    roundRect(bx, yy - 10, tw, 20, 6);
+    ctx.fill();
+    ctx.fillStyle = colors.bg;
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(label, bx + 6, yy + 0.5);
+  }
+
+  function roundRect(x, y, rw, rh, r) {
+    ctx.beginPath();
+    if (ctx.roundRect) ctx.roundRect(x, y, rw, rh, r);
+    else ctx.rect(x, y, rw, rh);
+  }
+
+  function niceStep(raw) {
+    const p = 10 ** Math.floor(Math.log10(Math.max(raw, 1)));
+    const n = raw / p;
+    return (n < 1.5 ? 1 : n < 3.5 ? 2 : n < 7.5 ? 5 : 10) * p;
+  }
+
+  new ResizeObserver(resize).observe(canvas);
+  return { setData, readColors, start: () => { resize(); requestAnimationFrame(frame); } };
+})();
+
+/* ---------- Telegram и тема ---------- */
+
+function applyTheme() {
+  const root = document.documentElement;
+  const dark = tg && tg.colorScheme ? tg.colorScheme === 'dark' : matchMedia('(prefers-color-scheme: dark)').matches;
+  root.dataset.scheme = dark ? 'dark' : 'light';
+  const p = (tg && tg.themeParams) || {};
+  const map = {
+    '--bg': p.secondary_bg_color || p.bg_color,
+    '--card': p.section_bg_color || p.bg_color,
+    '--text': p.text_color,
+    '--hint': p.hint_color,
+    '--accent': p.button_color,
+    '--accent-text': p.button_text_color,
+  };
+  for (const [name, value] of Object.entries(map)) {
+    if (value) root.style.setProperty(name, value);
+    else root.style.removeProperty(name);
+  }
+  try {
+    const bg = getComputedStyle(root).getPropertyValue('--bg').trim();
+    if (tg && bg) { tg.setBackgroundColor(bg); tg.setHeaderColor(bg); }
+  } catch { /* старые клиенты */ }
+  chart.readColors();
+}
+
+/* ---------- вкладки ---------- */
+
+function setTab(tab) {
+  model.tab = tab;
+  el.game.hidden = tab !== 'game';
+  el.places.hidden = tab !== 'places';
+  el.tabs.forEach((t) => {
+    if (t.dataset.tab === tab) t.setAttribute('aria-current', 'page');
+    else t.removeAttribute('aria-current');
   });
+  try {
+    if (tg && tg.BackButton) {
+      if (tab === 'places') tg.BackButton.show();
+      else tg.BackButton.hide();
+    }
+  } catch { /* старые клиенты */ }
+  if (tab === 'places') { el.places.scrollTop = 0; pollBoard(); }
 }
 
-function flash(node) {
-  node.classList.remove('flash');
-  void node.offsetWidth;
-  node.classList.add('flash');
-}
-
-/* ---------- отрисовка: шапка ---------- */
+/* ---------- шапка и раунд ---------- */
 
 function fmtDuration(ms) {
   const s = Math.max(0, Math.floor(ms / 1000));
   const d = Math.floor(s / 86400);
   const hh = String(Math.floor((s % 86400) / 3600)).padStart(2, '0');
   const mm = String(Math.floor((s % 3600) / 60)).padStart(2, '0');
-  const ss = String(s % 60).padStart(2, '0');
-  return (d > 0 ? d + ' д ' : '') + `${hh}:${mm}:${ss}`;
+  return (d > 0 ? d + ' д ' : '') + `${hh}:${mm}`;
 }
-const fmtClock = (s) => `${String(Math.floor(s / 60)).padStart(2, '0')}:${String(s % 60).padStart(2, '0')}`;
+const fmtClock = (s) => `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
 
-function renderTournamentLeft() {
+function renderTournament() {
   const t = model.state && model.state.tournament;
+  setText(el.tName, t ? t.name : 'Турнир ещё не идёт');
+  setText(el.tNamePlaces, t ? t.name : '');
   if (!t) { setText(el.tLeft, ''); return; }
-  const start = Date.parse(t.startsAt);
   const end = Date.parse(t.endsAt);
-  const n = now();
-  if (n < start) setText(el.tLeft, 'начнётся через ' + fmtDuration(start - n));
-  else if (n < end) setText(el.tLeft, 'до конца ' + fmtDuration(end - n));
-  else setText(el.tLeft, 'турнир завершён');
+  setText(el.tLeft, end > now() ? 'до конца ' + fmtDuration(end - now()) : 'турнир завершён');
 }
 
-let lastPoints = null;
-function renderMe() {
-  const s = model.state;
-  if (!s) return;
-  setText(el.tName, s.tournament ? s.tournament.name : 'Турнир ещё не идёт');
-  setText(el.meName, (s.player.name || 'Игрок') + ' (вы)');
-  const me = model.board && model.board.me;
-  const pts = me ? me.points : 0;
-  setText(el.mePoints, nf.format(pts));
-  setText(el.meRank, me && me.rank ? '#' + nf.format(me.rank) : '—');
-  if (lastPoints !== null && pts !== lastPoints) flash(el.mePoints);
-  lastPoints = pts;
+let lastPrice = null;
+let priceFlash = 0;
+function renderPrice() {
+  const p = model.state && model.state.price;
+  if (!p) { setText(el.price, '—'); return; }
+  const v = Number(p.value);
+  setText(el.price, usd(v));
+  if (lastPrice !== null && v !== lastPrice) {
+    setClass(el.price, 'tick-up', v > lastPrice);
+    setClass(el.price, 'tick-down', v < lastPrice);
+    clearTimeout(priceFlash);
+    priceFlash = setTimeout(() => el.price.classList.remove('tick-up', 'tick-down'), 700);
+  }
+  lastPrice = v;
 }
-
-/* ---------- отрисовка: раунд ---------- */
 
 function bettingOpen() {
   const o = model.state && model.state.open;
   return Boolean(o) && now() < Date.parse(o.locksAt);
 }
 
-function renderRound() {
+function renderStage() {
   const s = model.state;
   if (!s) return;
-  setText(el.price, s.price ? price(s.price.value) : '—');
-
   const o = s.open;
-  setText(el.roundTitle, o ? 'Раунд ' + o.roundId : 'Ждём новый раунд');
+  const left = o ? Math.ceil((Date.parse(o.locksAt) - now()) / 1000) : 0;
+  if (o && left > 0) {
+    setText(el.stageText, 'Приём ставок');
+    setText(el.stageTimer, fmtClock(left));
+    setClass(el.stage, 'closed', false);
+    setClass(el.stage, 'urgent', left <= 5);
+  } else {
+    setText(el.stageText, 'Ждём новый раунд');
+    setText(el.stageTimer, '');
+    setClass(el.stage, 'closed', true);
+    setClass(el.stage, 'urgent', false);
+  }
+  renderControls();
+  renderTournament();
+}
+
+function renderPool() {
+  const o = model.state && model.state.open;
   const up = Number(o ? o.pool.up : 0);
   const down = Number(o ? o.pool.down : 0);
   const total = up + down;
   const upShare = total > 0 ? (up / total) * 100 : 50;
   el.poolUp.style.width = upShare + '%';
   el.poolDown.style.width = 100 - upShare + '%';
-  el.poolBar.style.opacity = total > 0 ? '1' : '0.45';
   el.poolBar.setAttribute('aria-label', `Банк: вверх ${money(up)}, вниз ${money(down)}`);
-  setText(el.poolUpAmt, 'Вверх ' + money(up));
-  setText(el.poolDownAmt, 'Вниз ' + money(down));
-  const odds = (v) => (v ? 'выплата ×' + Number(v).toLocaleString('ru-RU', { minimumFractionDigits: 2 }) : 'выплата —');
-  setText(el.oddsUp, odds(o && o.odds && o.odds.up));
-  setText(el.oddsDown, odds(o && o.odds && o.odds.down));
-  renderControls();
-  renderTimers();
+  setText(el.poolUpAmt, money(up));
+  setText(el.poolDownAmt, money(down));
+  const odds = (v) => (v ? '×' + Number(v).toLocaleString('ru-RU', { minimumFractionDigits: 2 }) : '');
+  setText(el.oddsUp, odds(o && o.odds.up));
+  setText(el.oddsDown, odds(o && o.odds.down));
 }
-
-function renderTimers() {
-  const s = model.state;
-  if (!s) return;
-  const o = s.open;
-  if (o) {
-    const left = Math.ceil((Date.parse(o.locksAt) - now()) / 1000);
-    const open = left > 0;
-    setText(el.openTimer, open ? fmtClock(left) : '00:00');
-    setClass(el.openTimer, 'closed', !open);
-    setClass(el.openTimer, 'urgent', open && left <= 5);
-    setText(el.openPhase, open ? 'Приём ставок, осталось до закрытия' : 'Приём ставок закрыт, ждём следующий раунд');
-  } else {
-    setText(el.openTimer, '—');
-    setClass(el.openTimer, 'closed', true);
-    setClass(el.openTimer, 'urgent', false);
-    setText(el.openPhase, 'Новый раунд скоро начнётся');
-  }
-  if (s.live) {
-    const left = Math.max(0, Math.ceil((Date.parse(s.live.closesAt) - now()) / 1000));
-    setText(el.liveTimer, fmtClock(left));
-    setClass(el.liveTimer, 'urgent', left <= 5 && left > 0);
-  }
-  renderTournamentLeft();
-  renderControls();
-}
-
-function renderLive() {
-  const live = model.state && model.state.live;
-  el.liveCard.hidden = !live;
-  if (!live) return;
-  setText(el.lockPrice, price(live.lockPrice));
-  const cur = model.state.price ? Number(model.state.price.value) : NaN;
-  const lock = Number(live.lockPrice);
-  setText(el.livePrice, price(cur));
-  if (Number.isFinite(cur) && Number.isFinite(lock) && lock !== 0) {
-    const diff = cur - lock;
-    const pct = (diff / lock) * 100;
-    const sign = diff > 0 ? '+' : diff < 0 ? '−' : '';
-    setText(el.liveDelta, `${sign}${Math.abs(pct).toFixed(3).replace('.', ',')}%`);
-    el.liveDelta.className = diff > 0 ? 'up' : diff < 0 ? 'down' : '';
-  } else {
-    setText(el.liveDelta, '—');
-    el.liveDelta.className = '';
-  }
-}
-
-const CANCEL_REASONS = {
-  price_unchanged: 'цена не изменилась',
-  one_sided: 'все поставили на одну сторону',
-  price_unavailable: 'не удалось получить цену',
-};
-
-function renderLast() {
-  const r = model.state && model.state.lastResolved;
-  el.lastCard.hidden = !r;
-  if (!r) return;
-  if (r.status === 'cancelled') {
-    const why = CANCEL_REASONS[r.cancelReason];
-    setText(el.lastText, `Раунд ${r.roundId} отменён${why ? ': ' + why : ''}. Ставки вернулись игрокам.`);
-  } else {
-    const side = r.winningSide === 'up' ? 'Вверх' : 'Вниз';
-    setText(el.lastText, `Раунд ${r.roundId}: цена ${price(r.lockPrice)} → ${price(r.closePrice)}. Победила сторона «${side}».`);
-  }
-}
-
-/* ---------- кнопки ---------- */
 
 function renderControls() {
   const canBet = bettingOpen() && !model.busy;
@@ -323,9 +430,6 @@ function renderControls() {
   el.btnDown.disabled = !canBet;
   el.btnRollback.disabled = model.busy;
   el.btnBurst.disabled = model.busy;
-  el.chips.querySelectorAll('.chip').forEach((c) => { c.disabled = model.busy; });
-  const open = bettingOpen();
-  setText(el.betHint, !model.state ? '' : open ? `Ставка ${money(model.amount)}. Угадали сторону, делите банк с другими победителями.` : 'Сейчас ставки не принимаются. Подождите следующий раунд.');
 }
 
 function buildChips() {
@@ -341,13 +445,79 @@ function buildChips() {
   }
   el.chips.addEventListener('click', (e) => {
     const b = e.target.closest('.chip');
-    if (!b || b.disabled) return;
+    if (!b) return;
     model.amount = Number(b.dataset.amount);
     el.chips.querySelectorAll('.chip').forEach((c) => c.setAttribute('aria-pressed', String(c === b)));
     haptic('impact', 'light');
-    renderControls();
   });
 }
+
+/* ---------- итог: ставка → очки → место ---------- */
+
+let resultTimer = 0;
+let watch = null;
+
+function hideResultLater() {
+  clearTimeout(resultTimer);
+  resultTimer = setTimeout(() => { el.result.hidden = true; }, RESULT_MS);
+}
+
+function showResult(kind, icon, title, sub) {
+  el.result.className = 'result' + (kind ? ' ' + kind : '');
+  setText(el.resultIcon, icon);
+  setText(el.resultTitle, title);
+  setText(el.resultSub, sub || '');
+  el.resultSub.className = '';
+  el.result.hidden = false;
+  hideResultLater();
+}
+
+const snapshot = () => {
+  const me = model.board && model.board.me;
+  return { points: me ? BigInt(me.points) : 0n, rank: me ? me.rank : null };
+};
+// Points seen while a bet was still pending: the leaderboard may show the win before the bet status does.
+let beforeResult = null;
+
+/** After an event that should change points, the change against `base` goes into the result line. */
+function watchPoints(prefix, base = snapshot()) {
+  watch = { ...base, until: Date.now() + 15000, prefix };
+  settleWatch(model.board && model.board.me);
+}
+
+function settleWatch(me) {
+  if (!watch || !me) return;
+  if (Date.now() > watch.until) { watch = null; return; }
+  const diff = BigInt(me.points) - watch.points;
+  if (diff === 0n) return;
+  const abs = diff > 0n ? diff : -diff;
+  const place = watch.rank === me.rank ? '' : watch.rank && me.rank ? `, место ${watch.rank} → ${me.rank}` : me.rank ? `, вы на ${me.rank} месте` : ', вы вне таблицы';
+  setText(el.resultSub, `${watch.prefix}${diff > 0n ? '+' : '−'}${nf.format(abs)} ${pointsWord(abs)}${place}`);
+  el.resultSub.className = diff > 0n ? 'gain' : 'drop';
+  hideResultLater();
+  watch = null;
+}
+
+const seenBets = new Map();
+function detectResolved(bets) {
+  const first = seenBets.size === 0;
+  for (const b of bets) {
+    const before = seenBets.get(b.betId);
+    seenBets.set(b.betId, b.status);
+    if (first || before !== 'pending' || b.status === 'pending' || b.status === 'rolled_back') continue;
+    if (b.status === 'won') {
+      showResult('win', '▲', `Выигрыш ${money(b.winAmount)}`, 'Начисляем очки…');
+      watchPoints('', beforeResult || snapshot());
+      haptic('notify', 'success');
+    } else if (b.status === 'lost') {
+      showResult('loss', '▼', `Ставка ${money(b.stake)} не сыграла`, 'Очки не меняются');
+    } else if (b.status === 'cancelled') {
+      showResult('', '↺', 'Раунд отменён', 'Ставка вернулась');
+    }
+  }
+}
+
+/* ---------- действия ---------- */
 
 async function act(fn) {
   if (model.busy) return;
@@ -370,7 +540,7 @@ function placeBet(side) {
     const open = model.state && model.state.open;
     await api('/demo/bets', { method: 'POST', body: { side, amount: model.amount.toFixed(2), roundId: open ? open.roundId : undefined } });
     haptic('notify', 'success');
-    toast(`Ставка принята: ${side === 'up' ? 'вверх' : 'вниз'}, ${money(model.amount)}`);
+    showResult('', side === 'up' ? '▲' : '▼', `Ставка ${money(model.amount)} ${side === 'up' ? 'вверх' : 'вниз'} принята`, 'Итог через минуту');
     await pollState();
   });
 }
@@ -380,9 +550,10 @@ function rollbackLast() {
   return act(async () => {
     await api('/demo/rollback-last', { method: 'POST' });
     haptic('notify', 'success');
-    toast('Последняя ставка откачена');
-    await Promise.all([pollState(), pollBoard()]);
-    setTimeout(pollBoard, 1200);
+    showResult('loss', '↶', 'Последняя ставка откачена', 'Вычитаем очки…');
+    watchPoints('');
+    await pollState();
+    setTimeout(pollBoard, 800);
   });
 }
 
@@ -391,24 +562,113 @@ function burst() {
   return act(async () => {
     const r = await api('/demo/burst', { method: 'POST' });
     haptic('notify', 'success');
-    setText(el.burstResult, `Отправлено событий: ${r.published}. Учтено ставок: ${r.settled}, повторов: ${r.duplicates}, откатов: ${r.rollbacks}. Заняло ${r.tookMs} мс.`);
-    await Promise.all([pollState(), pollBoard()]);
-    setTimeout(pollBoard, 1000);
-    setTimeout(pollBoard, 2500);
+    const counts = `${r.settled} ${plural(r.settled, 'ставка', 'ставки', 'ставок')}, ` +
+      `${r.rollbacks} ${plural(r.rollbacks, 'откат', 'отката', 'откатов')}, дублей отброшено: ${r.duplicates}`;
+    showResult('win', '⚡', `Залп: ${r.published} ${plural(r.published, 'событие', 'события', 'событий')} за ${r.tookMs} мс`, counts);
+    watchPoints(counts + ', ');
+    setTimeout(pollBoard, 700);
+    setTimeout(pollBoard, 2000);
   });
 }
 
-/* ---------- мои ставки ---------- */
+/* ---------- места ---------- */
 
-const STATUS = {
-  pending: 'Ожидает',
-  won: 'Выиграла',
-  lost: 'Проиграла',
-  cancelled: 'Отменена',
-  rolled_back: 'Откачена',
-};
+function playerLabel(playerId, myId) {
+  if (playerId === myId) return { text: 'Вы' };
+  if (playerId.startsWith('bot:')) return { text: playerId.slice(4) || 'Игрок', badge: 'бот' };
+  if (playerId.startsWith('burst:')) return { text: playerId.slice(6) || 'Игрок', badge: 'залп' };
+  if (playerId.startsWith('tg:')) return { text: 'Игрок ' + playerId.slice(-4) };
+  return { text: playerId.length > 18 ? playerId.slice(0, 17) + '…' : playerId };
+}
+
+/** Keyed list update that keeps DOM nodes, so rows can slide to their new place. */
+function syncList(container, items, keyOf, store, create, update, animate) {
+  const before = new Map();
+  if (animate) for (const [key, row] of store) before.set(key, row.el.getBoundingClientRect().top);
+  const keep = new Set(items.map(keyOf));
+  for (const [key, row] of store) {
+    if (!keep.has(key)) { row.el.remove(); store.delete(key); }
+  }
+  items.forEach((item, i) => {
+    const key = keyOf(item);
+    let row = store.get(key);
+    if (!row) { row = create(item); store.set(key, row); }
+    update(row, item);
+    const at = container.children[i];
+    if (at !== row.el) container.insertBefore(row.el, at || null);
+  });
+  if (!animate) return;
+  for (const [key, row] of store) {
+    const was = before.get(key);
+    if (was === undefined) continue;
+    const dy = was - row.el.getBoundingClientRect().top;
+    if (Math.abs(dy) < 1) continue;
+    row.el.classList.remove('moved');
+    row.el.style.transform = `translateY(${dy}px)`;
+    requestAnimationFrame(() => {
+      row.el.classList.add('moved');
+      row.el.style.transform = '';
+    });
+  }
+}
+
+const lbRows = new Map();
+function createLbRow() {
+  const li = document.createElement('li');
+  li.className = 'lb-row';
+  const rank = document.createElement('span');
+  rank.className = 'lb-rank';
+  const name = document.createElement('span');
+  name.className = 'lb-name';
+  const pts = document.createElement('span');
+  pts.className = 'pts';
+  li.append(rank, name, pts);
+  return { el: li, rank, name, pts, points: null };
+}
+
+function updateLbRow(row, entry) {
+  const myId = model.state && model.state.player.playerId;
+  const label = playerLabel(entry.playerId, myId);
+  setText(row.rank, String(entry.rank));
+  if (row.name.dataset.t !== label.text) {
+    row.name.textContent = label.text;
+    row.name.dataset.t = label.text;
+    if (label.badge) {
+      const badge = document.createElement('span');
+      badge.className = 'badge';
+      badge.textContent = label.badge;
+      row.name.appendChild(badge);
+    }
+  }
+  setClass(row.el, 'me', entry.playerId === myId);
+  for (const n of [1, 2, 3]) setClass(row.el, 'top' + n, entry.rank === n);
+  setText(row.pts, nf.format(BigInt(entry.points)));
+  if (row.points !== null && row.points !== entry.points) restartAnimation(row.pts, 'flash');
+  row.points = entry.points;
+}
+
+let lastMe = null;
+function renderBoard() {
+  const board = model.board;
+  if (!board) return;
+  syncList(el.lb, board.top, (e) => e.playerId, lbRows, createLbRow, updateLbRow, model.tab === 'places');
+  el.lbEmpty.hidden = board.top.length > 0;
+
+  const me = board.me;
+  const points = me ? nf.format(BigInt(me.points)) : '0';
+  setText(el.mePoints, points);
+  setText(el.meRank, me && me.rank ? '#' + nf.format(me.rank) : '—');
+  setText(el.myPointsBig, points);
+  setText(el.myRankBig, me && me.rank ? nf.format(me.rank) : '—');
+  el.tabRank.hidden = !(me && me.rank);
+  setText(el.tabRank, me && me.rank ? String(me.rank) : '');
+  if (lastMe && me && (lastMe.points !== me.points || lastMe.rank !== me.rank)) restartAnimation(el.meChip, 'bump');
+  lastMe = me;
+  settleWatch(me);
+}
+
+const STATUS = { pending: 'Ждёт итога', won: 'Выиграла', lost: 'Проиграла', cancelled: 'Отменена', rolled_back: 'Откачена' };
 const betRows = new Map();
-
 function createBetRow() {
   const li = document.createElement('li');
   li.className = 'bet-item';
@@ -422,99 +682,15 @@ function createBetRow() {
   li.append(side, main, status);
   return { el: li, side, stake, sub, status };
 }
-
 function updateBetRow(row, b) {
   const up = b.side === 'up';
   setText(row.side, up ? 'Вверх' : 'Вниз');
   row.side.className = 'side-tag ' + (up ? 'up' : 'down');
   setText(row.stake, money(b.stake));
-  const time = new Date(b.createdAt).toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit', second: '2-digit' });
-  setText(row.sub, `Раунд ${b.roundId}, ${time}`);
+  setText(row.sub, new Date(b.createdAt).toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit', second: '2-digit' }));
   const text = STATUS[b.status] || b.status;
   setText(row.status, b.status === 'won' && b.winAmount ? `${text} ${money(b.winAmount)}` : text);
   row.status.className = 'status ' + b.status;
-}
-
-function renderBets() {
-  const bets = (model.state && model.state.myBets) || [];
-  syncList(el.bets, bets, (b) => b.betId, betRows, createBetRow, updateBetRow);
-}
-
-/* ---------- лидерборд ---------- */
-
-const lbRows = new Map();
-let myRowEl = null;
-let myRowVisible = false;
-const observer = 'IntersectionObserver' in window
-  ? new IntersectionObserver((entries) => {
-      for (const e of entries) if (e.target === myRowEl) myRowVisible = e.isIntersecting;
-      renderPlate();
-    }, { threshold: 0.6 })
-  : null;
-
-function createLbRow(entry) {
-  const li = document.createElement('li');
-  li.className = 'lb-row';
-  const rank = document.createElement('span');
-  rank.className = 'lb-rank';
-  const name = document.createElement('span');
-  name.className = 'lb-name';
-  const pts = document.createElement('span');
-  pts.className = 'pts';
-  li.append(rank, name, pts);
-  return { el: li, rank, name, pts, points: null, id: entry.playerId };
-}
-
-function updateLbRow(row, entry) {
-  const myId = model.state && model.state.player.playerId;
-  const label = playerLabel(entry.playerId, myId);
-  const isMe = entry.playerId === myId;
-  setText(row.rank, String(entry.rank));
-  if (row.name.firstChild === null || row.name.dataset.t !== label.text || row.name.dataset.b !== String(label.bot)) {
-    row.name.textContent = label.text;
-    row.name.dataset.t = label.text;
-    row.name.dataset.b = String(label.bot);
-    if (label.bot) {
-      const badge = document.createElement('span');
-      badge.className = 'badge';
-      badge.textContent = 'бот';
-      row.name.appendChild(badge);
-    }
-  }
-  setClass(row.el, 'me', isMe);
-  row.el.classList.toggle('top1', entry.rank === 1);
-  row.el.classList.toggle('top2', entry.rank === 2);
-  row.el.classList.toggle('top3', entry.rank === 3);
-  setText(row.pts, nf.format(entry.points));
-  if (row.points !== null && row.points !== entry.points) flash(row.pts);
-  row.points = entry.points;
-  if (isMe && myRowEl !== row.el) {
-    if (observer && myRowEl) observer.unobserve(myRowEl);
-    myRowEl = row.el;
-    if (observer) observer.observe(myRowEl);
-  }
-}
-
-function renderBoard() {
-  const board = model.board;
-  if (!board) return;
-  syncList(el.lb, board.top, (e) => e.playerId, lbRows, createLbRow, updateLbRow);
-  if (myRowEl && !myRowEl.isConnected) {
-    if (observer) observer.unobserve(myRowEl);
-    myRowEl = null;
-    myRowVisible = false;
-  }
-  renderPlate();
-  renderMe();
-}
-
-function renderPlate() {
-  const me = model.board && model.board.me;
-  const show = Boolean(me) && !(myRowEl && myRowVisible);
-  el.plate.hidden = !show;
-  if (!me) return;
-  setText(el.plateRank, me.rank ? '#' + nf.format(me.rank) : '—');
-  setText(el.platePoints, nf.format(me.points) + ' очков');
 }
 
 /* ---------- опрос ---------- */
@@ -527,11 +703,14 @@ function pollState() {
       const s = await api('/demo/state');
       model.clockOffset = Date.parse(s.serverTime) - Date.now();
       model.state = s;
-      renderRound();
-      renderLive();
-      renderLast();
-      renderBets();
-      renderMe();
+      chart.setData(s.candles || [], s.live ? s.live.lockPrice : null);
+      renderPrice();
+      renderPool();
+      renderStage();
+      detectResolved(s.myBets);
+      if (s.myBets.some((b) => b.status === 'pending')) beforeResult = snapshot();
+      syncList(el.bets, s.myBets, (b) => b.betId, betRows, createBetRow, updateBetRow, false);
+      el.betsEmpty.hidden = s.myBets.length > 0;
     } catch (err) {
       pollError(err);
     } finally {
@@ -548,8 +727,7 @@ function pollBoard() {
   if (!s || !s.tournament) return Promise.resolve();
   boardBusy = (async () => {
     try {
-      const data = await api(`/tournaments/${s.tournament.id}/leaderboard`, { headers: { 'X-Player-Id': s.player.playerId } });
-      model.board = data;
+      model.board = await api(`/tournaments/${s.tournament.id}/leaderboard`, { headers: { 'X-Player-Id': s.player.playerId } });
       renderBoard();
     } catch (err) {
       pollError(err);
@@ -576,14 +754,25 @@ function start() {
   el.btnDown.addEventListener('click', () => placeBet('down'));
   el.btnRollback.addEventListener('click', rollbackLast);
   el.btnBurst.addEventListener('click', burst);
-  setInterval(renderTimers, 250);
+  el.meChip.addEventListener('click', () => setTab('places'));
+  el.tabs.forEach((t) => t.addEventListener('click', () => { haptic('impact', 'light'); setTab(t.dataset.tab); }));
+  if (tg && tg.BackButton) tg.BackButton.onClick(() => setTab('game'));
+  setInterval(renderStage, 250);
   document.addEventListener('visibilitychange', () => {
-    if (!document.hidden) { pollState().then(pollBoard); }
+    if (!document.hidden) pollState().then(pollBoard);
   });
+  chart.start();
   pollState().then(pollBoard);
   loop(pollState, STATE_EVERY_MS);
   loop(pollBoard, BOARD_EVERY_MS);
 }
+
+if (tg) {
+  try { tg.ready(); tg.expand(); } catch { /* ignore */ }
+  if (tg.onEvent) tg.onEvent('themeChanged', applyTheme);
+}
+applyTheme();
+matchMedia('(prefers-color-scheme: dark)').addEventListener('change', applyTheme);
 
 if (!initData && !devId) {
   el.gate.hidden = false;

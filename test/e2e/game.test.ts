@@ -5,6 +5,7 @@ import { DEMO_TOURNAMENT_NAME } from '../../src/game/demo-tournament.js';
 import { GameScheduler } from '../../src/game/game.scheduler.js';
 import { OutboxService } from '../../src/game/outbox.service.js';
 import type { PriceFeed } from '../../src/game/price-feed.js';
+import { PriceHistory } from '../../src/demo/price-history.js';
 import { BetLimitError, RoundClosedError, RoundsService } from '../../src/game/rounds.service.js';
 import { RabbitService } from '../../src/rabbit/rabbit.service.js';
 import { BETS_EXCHANGE } from '../../src/rabbit/topology.js';
@@ -42,7 +43,7 @@ beforeAll(async () => {
   rounds = new RoundsService(env.db, config, feed);
   outbox = new OutboxService(env.db, rabbit);
   const tournaments = new TournamentsService(env.db);
-  demo = new DemoService(env.db, config, feed, rounds, rabbit, tournaments);
+  demo = new DemoService(env.db, config, new PriceHistory(feed), rounds, rabbit, tournaments);
   scheduler = new GameScheduler(rounds, outbox, tournaments);
 
   connection = await amqplib.connect(broker.getAmqpUrl());

@@ -5,15 +5,14 @@ import { APP_CONFIG, type AppConfig } from '../config/config.js';
 import { DB, type Db } from '../db/db.module.js';
 import { DEMO_TOURNAMENT_NAME } from '../game/demo-tournament.js';
 import type { CancelReason, Side } from '../game/payout.js';
-import { PRICE_FEED, type PriceFeed } from '../game/price-feed.js';
 import { isoUtc } from '../common/time.js';
 import { RoundsService } from '../game/rounds.service.js';
 import { RabbitService } from '../rabbit/rabbit.service.js';
 import { TournamentsService } from '../tournaments/tournaments.service.js';
 import { planBurst } from './burst.js';
 import type { DemoPlayer } from './demo-auth.guard.js';
+import { PriceHistory, type Candle, type PricePoint } from './price-history.js';
 
-const PRICE_CACHE_MS = 2_000;
 const MY_BETS_LIMIT = 10;
 const BURST_CURRENCIES = ['USD', 'EUR', 'GBP'];
 
@@ -33,7 +32,9 @@ export interface MyBet {
 export interface DemoState {
   player: DemoPlayer;
   serverTime: string;
-  price: { value: string; at: string } | null;
+  price: PricePoint | null;
+  /** 10-second BTC candles of the last five minutes, for the chart. */
+  candles: Candle[];
   open: { roundId: number; opensAt: string; locksAt: string; closesAt: string; pool: Pool; odds: { up: string | null; down: string | null } } | null;
   live: { roundId: number; locksAt: string; closesAt: string; lockPrice: string; pool: Pool } | null;
   lastResolved: {
@@ -87,21 +88,18 @@ const money = (value: string | null) => (value === null ? null : new Big(value).
 @Injectable()
 export class DemoService {
   private readonly logger = new Logger(DemoService.name);
-  private lastPrice: { value: string; at: string; fetchedMs: number } | null = null;
-  private pricePending: Promise<void> | null = null;
 
   constructor(
     @Inject(DB) private readonly db: Db,
     @Inject(APP_CONFIG) private readonly config: AppConfig,
-    @Inject(PRICE_FEED) private readonly prices: PriceFeed,
+    private readonly priceHistory: PriceHistory,
     private readonly rounds: RoundsService,
     private readonly rabbit: RabbitService,
     private readonly tournaments: TournamentsService,
   ) {}
 
   async state(player: DemoPlayer): Promise<DemoState> {
-    const [price, rounds, myBets, tournament] = await Promise.all([
-      this.price(),
+    const [rounds, myBets, tournament] = await Promise.all([
       this.recentRounds(),
       this.myBets(player.playerId),
       this.runningTournament(),
@@ -112,7 +110,8 @@ export class DemoService {
     return {
       player,
       serverTime: new Date().toISOString(),
-      price,
+      price: this.priceHistory.latest(),
+      candles: this.priceHistory.candles(),
       open: open
         ? {
             roundId: Number(open.id),
@@ -188,22 +187,6 @@ export class DemoService {
     if (sidePool.eq(0)) return null;
     const total = new Big(round.pool_up).plus(round.pool_down);
     return total.times(new Big(1).minus(this.config.GAME_FEE)).div(sidePool).round(2, Big.roundDown).toFixed(2);
-  }
-
-  /** Cached for a couple of seconds; on failure the last known price is shown. */
-  private async price(): Promise<DemoState['price']> {
-    if (!this.lastPrice || Date.now() - this.lastPrice.fetchedMs > PRICE_CACHE_MS) {
-      this.pricePending ??= this.prices
-        .current()
-        .then((value) => {
-          const now = new Date();
-          this.lastPrice = { value: new Big(value).toFixed(2), at: now.toISOString(), fetchedMs: now.getTime() };
-        })
-        .catch((error: Error) => this.logger.warn(error.message))
-        .finally(() => (this.pricePending = null));
-      await this.pricePending;
-    }
-    return this.lastPrice ? { value: this.lastPrice.value, at: this.lastPrice.at } : null;
   }
 
   private async recentRounds(): Promise<RoundRow[]> {
