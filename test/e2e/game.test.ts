@@ -244,19 +244,31 @@ describe('game', () => {
     expect(await round(401)).toMatchObject({ status: 'cancelled', cancel_reason: 'price_unavailable' });
   });
 
-  it('rejects a bet that waited for the round lock until after locks_at', async () => {
-    await insertRound(501, -5, 1, 31);
+  it('moves no money for bets that were never debited, on payout, refund or rollback', async () => {
+    await insertRound(901, -30, -0.2, 1.2);
+    await insertBets(901, [
+      ['alice', 'up', '100.00'],
+      ['bob', 'down', '100.00'],
+    ]);
+    await playRound(901, '100', '101');
+    expect((await round(901)).status).toBe('resolved');
+    expect(await outbox.publishPending()).toBe(1);
+    expect(await demo.rollbackLast({ playerId: 'alice', name: 'alice' })).toMatchObject({ betId: 'g901-alice' });
+    expect(await demo.rollbackLast({ playerId: 'bob', name: 'bob' })).toMatchObject({ betId: 'g901-bob' });
+    expect((await env.pool.query('SELECT 1 FROM game.wallet_ops')).rowCount).toBe(0);
+    expect((await env.pool.query('SELECT 1 FROM game.wallets')).rowCount).toBe(0);
+  });
+
+  it('rejects a bet at once while the tick holds the round, without waiting for it', async () => {
+    await insertRound(501, -5, 20, 50);
     const holder = await env.pool.connect();
     try {
       await holder.query('BEGIN');
       await holder.query('SELECT id FROM game.rounds WHERE id = 501 FOR UPDATE');
-      const outcome = rounds.placeBet('alice', 'up', '10.00').then(
-        () => 'accepted',
-        (error: unknown) => error,
-      );
-      await sleep(1_400);
+      const started = Date.now();
+      await expect(rounds.placeBet('alice', 'up', '10.00')).rejects.toBeInstanceOf(RoundClosedError);
+      expect(Date.now() - started).toBeLessThan(1_000);
       await holder.query('COMMIT');
-      expect(await outcome).toBeInstanceOf(RoundClosedError);
     } finally {
       holder.release();
     }

@@ -524,7 +524,7 @@ function renderStage() {
   }
   const roundSeconds = o ? Math.round((Date.parse(o.closesAt) - Date.parse(o.locksAt)) / 1000) : 0;
   el.betRule.hidden = !(o && left > 0 && roundSeconds > 0);
-  setText(el.betRule, `Отсчёт от цены в момент фиксации, итог через ${roundSeconds} с`);
+  setText(el.betRule, `Отсчёт от цены фиксации, итог через ${roundSeconds} с после неё`);
   renderControls();
   renderTournament();
   renderPositions();
@@ -556,6 +556,9 @@ function renderBalance() {
   setClass(el.balance, 'negative', b < 0);
   el.btnTopUp.hidden = !model.state || b >= MIN_STAKE;
   el.chips.querySelectorAll('.chip').forEach((c) => { c.disabled = Number(c.dataset.amount) > b; });
+  // A selected amount the balance no longer covers falls back to the largest affordable chip.
+  const affordable = AMOUNTS.filter((a) => a <= b);
+  if (model.amount > b && affordable.length) selectAmount(affordable[affordable.length - 1]);
 }
 
 function renderControls() {
@@ -565,6 +568,11 @@ function renderControls() {
   el.btnRollback.disabled = model.busy;
   el.btnBurst.disabled = model.busy;
   el.btnTopUp.disabled = model.busy;
+}
+
+function selectAmount(amount) {
+  model.amount = amount;
+  el.chips.querySelectorAll('.chip').forEach((c) => c.setAttribute('aria-pressed', String(Number(c.dataset.amount) === amount)));
 }
 
 function buildChips() {
@@ -581,8 +589,7 @@ function buildChips() {
   el.chips.addEventListener('click', (e) => {
     const b = e.target.closest('.chip');
     if (!b) return;
-    model.amount = Number(b.dataset.amount);
-    el.chips.querySelectorAll('.chip').forEach((c) => c.setAttribute('aria-pressed', String(c === b)));
+    selectAmount(Number(b.dataset.amount));
     haptic('impact', 'light');
   });
 }
@@ -798,7 +805,7 @@ function placeBet(side) {
     const open = model.state && model.state.open;
     await api('/demo/bets', { method: 'POST', body: { side, amount: model.amount.toFixed(2), roundId: open ? open.roundId : undefined } });
     haptic('notify', 'success');
-    await pollState();
+    await pollState(true);
   });
 }
 
@@ -807,7 +814,7 @@ function topUp() {
   return act(async () => {
     await api('/demo/topup', { method: 'POST' });
     haptic('notify', 'success');
-    await pollState();
+    await pollState(true);
   });
 }
 
@@ -822,7 +829,7 @@ function rollbackLast() {
     } else {
       showResult('loss', '↶', 'Последняя ставка откачена', 'Она не принесла очков, счёт прежний');
     }
-    await pollState();
+    await pollState(true);
     setTimeout(pollBoard, 800);
   });
 }
@@ -966,8 +973,9 @@ function updateBetRow(row, b) {
 /* ---------- опрос ---------- */
 
 let stateBusy = null;
-function pollState() {
-  if (stateBusy) return stateBusy;
+/** `fresh`: the caller just wrote, so a poll that started earlier is not enough. */
+function pollState(fresh = false) {
+  if (stateBusy) return fresh ? stateBusy.then(() => pollState()) : stateBusy;
   stateBusy = (async () => {
     try {
       const s = await api('/demo/state');

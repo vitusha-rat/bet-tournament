@@ -9,7 +9,7 @@ import { isoUtc } from '../common/time.js';
 import { PRICE_FEED, type PriceFeed, type PriceQuote } from '../game/price-feed.js';
 import type { Candle } from '../game/price-tape.js';
 import { RoundsService } from '../game/rounds.service.js';
-import { book, lockWallet, START_BALANCE, topUp } from '../game/wallet.js';
+import { book, START_BALANCE, topUp } from '../game/wallet.js';
 import { RabbitService } from '../rabbit/rabbit.service.js';
 import { TournamentsService } from '../tournaments/tournaments.service.js';
 import { planBurst } from './burst.js';
@@ -163,13 +163,14 @@ export class DemoService {
   /**
    * Marks the player's latest game bet that already went out as bet.settled for rollback; the outbox publishes it.
    * `hadPoints` tells the client whether there are points to take back: the net win in USD reached one whole point.
-   * The bet is voided in the wallet too: the stake comes back and the payout is taken, so the balance may go below zero.
+   * The wallet entries of the bet are reversed too: the stake comes back and the payout is taken, so the balance may
+   * go below zero. A bet placed before wallets existed has no entries and leaves the balance as it is.
    */
   rollbackLast(player: DemoPlayer): Promise<{ betId: string; hadPoints: boolean } | null> {
     const usdRate = this.config.RATES_TO_USD.get('USD') ?? '1';
     return this.db.transaction(async (tx) => {
-      const { rows } = await tx.execute<{ bet_id: string; void_amount: string; had_points: boolean }>(sql`
-        SELECT b.bet_id, (b.stake - coalesce(b.win_amount, 0))::text AS void_amount, coalesce((b.win_amount - b.stake) * ${usdRate}::numeric >= 1, false) AS had_points
+      const { rows } = await tx.execute<{ bet_id: string; had_points: boolean }>(sql`
+        SELECT b.bet_id, coalesce((b.win_amount - b.stake) * ${usdRate}::numeric >= 1, false) AS had_points
         FROM game.bets b JOIN game.rounds r ON r.id = b.round_id
         WHERE b.player_id = ${player.playerId} AND b.rolled_back_at IS NULL
           AND r.status = 'resolved' AND r.published_at IS NOT NULL
@@ -178,8 +179,9 @@ export class DemoService {
       const bet = rows[0];
       if (!bet) return null;
       await tx.execute(sql`UPDATE game.bets SET rolled_back_at = clock_timestamp() WHERE bet_id = ${bet.bet_id}`);
-      await lockWallet(tx, player.playerId);
-      await book(tx, sql`VALUES (${player.playerId}::text, 'void', ${bet.void_amount}::numeric, ${bet.bet_id}::text)`);
+      await book(tx, sql`
+        SELECT player_id, 'void'::text, -sum(amount), bet_id FROM game.wallet_ops
+        WHERE bet_id = ${bet.bet_id} GROUP BY player_id, bet_id HAVING sum(amount) <> 0`);
       return { betId: bet.bet_id, hadPoints: bet.had_points };
     });
   }

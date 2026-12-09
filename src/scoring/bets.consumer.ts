@@ -1,5 +1,6 @@
 import { BeforeApplicationShutdown, Inject, Injectable, Logger, OnApplicationBootstrap } from '@nestjs/common';
 import type { Channel, ConsumeMessage } from 'amqplib';
+import { pgErrorCode } from '../common/pg-error.js';
 import { APP_CONFIG, type AppConfig } from '../config/config.js';
 import { RabbitService } from '../rabbit/rabbit.service.js';
 import { RoutingKey, SCORING_DLQ, SCORING_QUEUE } from '../rabbit/topology.js';
@@ -102,7 +103,7 @@ export class BetsConsumer implements OnApplicationBootstrap, BeforeApplicationSh
         return outcome.kind === 'rejected' ? { ack: true, reason: outcome.reason } : { ack: true };
       } catch (error) {
         if (error instanceof RetryLaterError) return { requeue: true, error: error.message };
-        const code = errorCode(error);
+        const code = pgErrorCode(error);
         if (isUnavailable(error, code)) return { pause: true, error: (error as Error).message };
         // Class 22 is a data exception (bad encoding, out-of-range value): the same payload fails the same way on every retry.
         // Not 22003: one bet cannot overflow, only a player's total can, and a rollback may make room again.
@@ -128,13 +129,6 @@ export class BetsConsumer implements OnApplicationBootstrap, BeforeApplicationSh
     }
     return 'unknown_event_type';
   }
-}
-
-/** Drizzle wraps driver errors, so the details may sit on the cause. */
-function errorCode(error: unknown): string | undefined {
-  const e = error as { code?: unknown; cause?: { code?: unknown } };
-  const code = e.code ?? e.cause?.code;
-  return typeof code === 'string' ? code : undefined;
 }
 
 /** pg reports a dropped or unreachable server without a code, only by message. */

@@ -2,13 +2,14 @@ import { randomUUID } from 'node:crypto';
 import Big from 'big.js';
 import { Inject, Injectable, Logger } from '@nestjs/common';
 import { sql, type SQL } from 'drizzle-orm';
+import { pgErrorCode } from '../common/pg-error.js';
 import { isoUtc } from '../common/time.js';
 import { APP_CONFIG, type AppConfig } from '../config/config.js';
 import { DB, type Db, type Tx } from '../db/db.module.js';
 import { botBets } from './bots.js';
 import { resolveRound, type CancelReason, type Side } from './payout.js';
 import { PRICE_FEED, type PriceFeed } from './price-feed.js';
-import { book, ensureWallets, InsufficientFundsError, lockWallet } from './wallet.js';
+import { book, InsufficientFundsError, lockWallet } from './wallet.js';
 
 export const TICK_LOCK_KEY = 7_340_101;
 export const MAX_BETS_PER_ROUND = 5;
@@ -33,6 +34,16 @@ interface DueRound extends Record<string, unknown> {
   at_ms: number;
 }
 
+/** 55P03: the tick holds the round, so it is past locks_at and no longer takes bets. */
+async function lockRoundForBet(tx: Tx, roundId: string): Promise<void> {
+  try {
+    await tx.execute(sql`SELECT id FROM game.rounds WHERE id = ${roundId} FOR SHARE NOWAIT`);
+  } catch (error) {
+    if (pgErrorCode(error) === '55P03') throw new RoundClosedError();
+    throw error;
+  }
+}
+
 /** Round lifecycle: open (bets) -> locked (lock price fixed) -> resolved | cancelled. */
 @Injectable()
 export class RoundsService {
@@ -45,11 +56,11 @@ export class RoundsService {
   ) {}
 
   /**
-   * Bets go to the latest started round. The round is chosen first, its row is locked, and only then is it checked
-   * as a separate statement (a fresh snapshot), so a bet that waited for the lock cannot slip in after locks_at.
+   * Bets go to the latest started round. The round is chosen first, its row is share-locked, and only then is it
+   * checked as a separate statement (a fresh snapshot), so a bet cannot slip in after the tick fixed the round.
    * Without a fresh price the round may get cancelled, so bets pause.
-   * The wallet is locked before the round: the tick locks rounds first and then the winners' wallets, so the reverse
-   * order here would let a bet and a payout wait on each other.
+   * The wallet lock comes first and serialises one player's bets. The round lock never waits: the tick holds a round
+   * only while advancing it past locks_at, and then takes the bettors' wallets, so waiting here could deadlock.
    */
   async placeBet(playerId: string, side: Side, stake: string, expectedRoundId?: number): Promise<PlacedBet> {
     if (!this.prices.quote()?.fresh) throw new PriceUnavailableError();
@@ -61,7 +72,7 @@ export class RoundsService {
       const roundId = latest[0]?.id;
       if (!roundId || (expectedRoundId !== undefined && Number(roundId) !== expectedRoundId)) throw new RoundClosedError();
 
-      await tx.execute(sql`SELECT id FROM game.rounds WHERE id = ${roundId} FOR UPDATE`);
+      await lockRoundForBet(tx, roundId);
       const { rows: state } = await tx.execute<{ accepting: boolean; own_bets: string }>(sql`
         SELECT r.status = 'open' AND clock_timestamp() < r.locks_at AS accepting,
                (SELECT count(*) FROM game.bets WHERE round_id = r.id AND player_id = ${playerId})::text AS own_bets
@@ -177,10 +188,14 @@ export class RoundsService {
     this.logger.log(`Round ${roundId} cancelled: ${reason}`);
   }
 
-  /** Credits the players' bets of a finished round: the payout of a resolved round, the stake of a cancelled one. */
+  /**
+   * Credits the bets of a finished round whose stake was debited: the payout of a resolved round, the stake of a
+   * cancelled one. Bots and bets placed before wallets existed paid nothing, so they get nothing.
+   */
   private async settleWallets(tx: Tx, roundId: string, kind: 'payout' | 'refund', amount: SQL): Promise<void> {
-    const own = sql`round_id = ${roundId} AND NOT is_bot`;
-    await ensureWallets(tx, sql`SELECT DISTINCT player_id FROM game.bets WHERE ${own}`);
-    await book(tx, sql`SELECT player_id, ${kind}::text, ${amount}, bet_id FROM game.bets WHERE ${own} AND ${amount} > 0`);
+    await book(tx, sql`
+      SELECT b.player_id, ${kind}::text, b.${amount}, b.bet_id
+      FROM game.bets b JOIN game.wallet_ops o ON o.bet_id = b.bet_id AND o.kind = 'stake'
+      WHERE b.round_id = ${roundId} AND b.${amount} > 0`);
   }
 }

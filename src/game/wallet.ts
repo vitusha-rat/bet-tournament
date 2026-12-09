@@ -14,7 +14,7 @@ export class InsufficientFundsError extends Error {
 export class TopUpNotNeededError extends Error {}
 
 /** Gives every listed player without a wallet the starting balance, booked as a grant. `players` yields one text column. */
-export async function ensureWallets(tx: Tx, players: SQL): Promise<void> {
+async function ensureWallets(tx: Tx, players: SQL): Promise<void> {
   await tx.execute(sql`
     WITH created AS (
       INSERT INTO game.wallets (player_id, balance)
