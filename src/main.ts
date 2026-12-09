@@ -1,0 +1,22 @@
+import 'reflect-metadata';
+import { Logger } from '@nestjs/common';
+import { NestFactory } from '@nestjs/core';
+import { AppModule } from './app.module.js';
+import { loadConfig } from './config/config.js';
+import { runMigrations } from './db/migrate.js';
+
+async function bootstrap(): Promise<void> {
+  const config = loadConfig();
+  await runMigrations(config.DATABASE_URL);
+  const app = await NestFactory.create(AppModule.forRoot(config), { bufferLogs: false });
+  app.enableShutdownHooks();
+  if (config.ROLES.includes('api')) {
+    await app.listen(config.PORT);
+    Logger.log(`HTTP on :${config.PORT}, roles ${config.ROLES.join(',')}`, 'Bootstrap');
+  } else {
+    await app.init();
+    Logger.log(`Roles ${config.ROLES.join(',')}`, 'Bootstrap');
+  }
+}
+
+void bootstrap();
