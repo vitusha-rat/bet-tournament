@@ -24,7 +24,7 @@ const el = {
   result: $('result'), resultIcon: $('resultIcon'), resultTitle: $('resultTitle'), resultSub: $('resultSub'),
   poolBar: $('poolBar'), poolUp: $('poolUp'), poolDown: $('poolDown'),
   poolUpAmt: $('poolUpAmt'), poolDownAmt: $('poolDownAmt'), oddsUp: $('oddsUp'), oddsDown: $('oddsDown'),
-  chips: $('chips'), btnUp: $('btnUp'), btnDown: $('btnDown'), btnRollback: $('btnRollback'), btnBurst: $('btnBurst'),
+  chips: $('chips'), btnUp: $('btnUp'), btnDown: $('btnDown'), btnRollback: $('btnRollback'), betRule: $('betRule'), btnBurst: $('btnBurst'),
   tNamePlaces: $('tNamePlaces'), myRankBig: $('myRankBig'), myPointsBig: $('myPointsBig'),
   lb: $('lb'), lbEmpty: $('lbEmpty'), bets: $('bets'), betsEmpty: $('betsEmpty'),
   tabs: document.querySelectorAll('.tab'), tabRank: $('tabRank'), toast: $('toast'), positions: $('positions'),
@@ -140,6 +140,7 @@ const chart = (() => {
   let tick = null;
   let lock = null;
   let finishAt = null;
+  let fixAt = null;
   let mySide = null;
   let span = null;
   let shownClose = null;
@@ -162,12 +163,16 @@ const chart = (() => {
     canvas.height = Math.round(h * dpr);
   }
 
-  /** `round`: the locked round (lock price and close time) and the side of my bets in it, if any. */
-  function setData(next, round) {
+  /**
+   * `round`: the locked round (lock price and close time) and the side of my bets in it, if any.
+   * `nextFixAt`: when the round now taking bets fixes its price, the point new bets are measured from.
+   */
+  function setData(next, round, nextFixAt) {
     candles = next.map((c) => ({ t: Date.parse(c.at), o: +c.open, h: +c.high, l: +c.low, c: +c.close }));
     lock = round ? Number(round.lockPrice) : null;
     finishAt = round ? Date.parse(round.closesAt) : null;
     mySide = round ? round.mySide : null;
+    fixAt = nextFixAt ?? null;
     applyTick();
     if (shownClose === null && candles.length) shownClose = candles[candles.length - 1].c;
   }
@@ -212,7 +217,7 @@ const chart = (() => {
     const tNow = now();
     const t0 = tNow - CHART_SPAN_MS;
     // The right edge reaches the finish of the locked round, so the price visibly runs toward it.
-    const want = Math.max(CANDLE_MS * 1.5, finishAt ? finishAt - tNow + 4000 : 0);
+    const want = Math.max(CANDLE_MS * 1.5, Math.max(finishAt ?? 0, fixAt ?? 0) - tNow + 4000);
     span = span === null ? want : span + (want - span) * 0.05;
     const tEnd = tNow + span;
     const x = (t) => a.left + ((t - t0) / (tEnd - t0)) * (a.right - a.left);
@@ -233,7 +238,14 @@ const chart = (() => {
 
     grid(a, y);
     if (lock !== null && mySide) winZone(a, y(lock));
-    if (finishAt !== null && finishAt > tNow) finishLine(a, x(finishAt), Math.ceil((finishAt - tNow) / 1000));
+    const finishing = finishAt !== null && finishAt > tNow;
+    const fixing = fixAt !== null && fixAt > tNow;
+    // Rounds run back to back, so the running round usually ends at the very moment the next one fixes its price.
+    if (finishing && fixing && Math.abs(finishAt - fixAt) < 1000) timeLine(a, x(fixAt), mySide ? 'итог и фиксация' : 'фиксация', fixAt - tNow);
+    else {
+      if (finishing) timeLine(a, x(finishAt), 'итог', finishAt - tNow);
+      if (fixing) timeLine(a, x(fixAt), 'фиксация', fixAt - tNow);
+    }
 
     const slot = ((a.right - a.left) * CANDLE_MS) / (tEnd - t0);
     const bodyW = Math.max(3, slot * 0.62);
@@ -261,7 +273,10 @@ const chart = (() => {
     }
     ctx.restore();
 
-    if (lock !== null) priceLine(a, y(lock), colors.accent, 'Фиксация ' + usd(lock) + (mySide ? (mySide === 'up' ? ', ваша ставка ▲' : ', ваша ставка ▼') : ''));
+    if (lock !== null) {
+      const label = mySide ? `Фиксация ${usd(lock)}, ваша ставка ${mySide === 'up' ? '▲' : '▼'}` : `Фиксация идущего раунда ${usd(lock)}`;
+      priceLine(a, y(lock), colors.accent, label);
+    }
     const upNow = lock === null ? shownClose >= last.o : shownClose >= lock;
     priceTag(a, y(shownClose), upNow ? colors.up : colors.down, usd(shownClose));
   }
@@ -295,7 +310,7 @@ const chart = (() => {
     ctx.restore();
   }
 
-  function finishLine(a, xx, seconds) {
+  function timeLine(a, xx, label, leftMs) {
     if (xx > a.right) return;
     ctx.save();
     ctx.strokeStyle = colors.hint;
@@ -310,7 +325,7 @@ const chart = (() => {
     ctx.fillStyle = colors.hint;
     ctx.textAlign = 'right';
     ctx.textBaseline = 'top';
-    ctx.fillText('итог ' + fmtClock(seconds), xx - 4, a.top + 2);
+    ctx.fillText(label + ' ' + fmtClock(Math.ceil(leftMs / 1000)), xx - 4, a.top + 2);
   }
 
   function priceLine(a, yy, color, label) {
@@ -496,7 +511,7 @@ function renderStage() {
     setClass(el.stage, 'closed', true);
     setClass(el.stage, 'urgent', false);
   } else if (o && left > 0) {
-    setText(el.stageText, 'Приём ставок');
+    setText(el.stageText, 'Фиксация цены через');
     setText(el.stageTimer, fmtClock(left));
     setClass(el.stage, 'closed', false);
     setClass(el.stage, 'urgent', left <= 5);
@@ -506,6 +521,9 @@ function renderStage() {
     setClass(el.stage, 'closed', true);
     setClass(el.stage, 'urgent', false);
   }
+  const roundSeconds = o ? Math.round((Date.parse(o.closesAt) - Date.parse(o.locksAt)) / 1000) : 0;
+  el.betRule.hidden = !(o && left > 0 && roundSeconds > 0);
+  setText(el.betRule, `Отсчёт от цены в момент фиксации, итог через ${roundSeconds} с`);
   renderControls();
   renderTournament();
   renderPositions();
@@ -933,7 +951,11 @@ function pollState() {
       model.clockOffset = Date.parse(s.serverTime) - Date.now();
       model.state = s;
       setQuote(s.price);
-      chart.setData(s.candles || [], s.live ? { lockPrice: s.live.lockPrice, closesAt: s.live.closesAt, mySide: mySideIn(s.live.roundId) } : null);
+      chart.setData(
+        s.candles || [],
+        s.live ? { lockPrice: s.live.lockPrice, closesAt: s.live.closesAt, mySide: mySideIn(s.live.roundId) } : null,
+        s.open ? Date.parse(s.open.locksAt) : null,
+      );
       trackPositions(s);
       renderPrice();
       renderPool();
