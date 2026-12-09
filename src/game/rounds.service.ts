@@ -11,11 +11,13 @@ type Tx = Parameters<Parameters<Db['transaction']>[0]>[0];
 
 export const TICK_LOCK_KEY = 7_340_101;
 export const PRICE_GRACE_SECONDS = 15;
+export const MAX_BETS_PER_ROUND = 5;
 
 /** timestamptz as ISO-8601 in UTC, independent of the session time zone. */
 export const iso = (column: SQL) => sql`to_char(${column} AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')`;
 
 export class RoundClosedError extends Error {}
+export class BetLimitError extends Error {}
 
 export interface PlacedBet {
   betId: string;
@@ -44,23 +46,32 @@ export class RoundsService {
     @Inject(PRICE_FEED) private readonly prices: PriceFeed,
   ) {}
 
-  /** Bets go to the latest started round; it must still be open and before locks_at by the database clock. */
-  placeBet(playerId: string, side: Side, stake: string): Promise<PlacedBet> {
+  /**
+   * Bets go to the latest started round. The round is chosen first, its row is locked, and only then is it checked
+   * as a separate statement (a fresh snapshot), so a bet that waited for the lock cannot slip in after locks_at.
+   */
+  placeBet(playerId: string, side: Side, stake: string, expectedRoundId?: number): Promise<PlacedBet> {
     return this.db.transaction(async (tx) => {
-      const { rows } = await tx.execute<{ id: string; accepting: boolean }>(sql`
-        SELECT id, status = 'open' AND clock_timestamp() >= opens_at AND clock_timestamp() < locks_at AS accepting
-        FROM game.rounds WHERE opens_at <= clock_timestamp()
-        ORDER BY id DESC LIMIT 1
-        FOR UPDATE`);
-      const round = rows[0];
-      if (!round?.accepting) throw new RoundClosedError();
+      const { rows: latest } = await tx.execute<{ id: string }>(
+        sql`SELECT id FROM game.rounds WHERE opens_at <= clock_timestamp() ORDER BY opens_at DESC LIMIT 1`,
+      );
+      const roundId = latest[0]?.id;
+      if (!roundId || (expectedRoundId !== undefined && Number(roundId) !== expectedRoundId)) throw new RoundClosedError();
 
-      const betId = `g${round.id}-${randomUUID()}`;
+      await tx.execute(sql`SELECT id FROM game.rounds WHERE id = ${roundId} FOR UPDATE`);
+      const { rows: state } = await tx.execute<{ accepting: boolean; own_bets: string }>(sql`
+        SELECT r.status = 'open' AND clock_timestamp() < r.locks_at AS accepting,
+               (SELECT count(*) FROM game.bets WHERE round_id = r.id AND player_id = ${playerId})::text AS own_bets
+        FROM game.rounds r WHERE r.id = ${roundId}`);
+      if (!state[0]?.accepting) throw new RoundClosedError();
+      if (Number(state[0].own_bets) >= MAX_BETS_PER_ROUND) throw new BetLimitError();
+
+      const betId = `g${roundId}-${randomUUID()}`;
       const { rows: inserted } = await tx.execute<{ created_at: string }>(sql`
         INSERT INTO game.bets (bet_id, round_id, player_id, side, stake)
-        VALUES (${betId}, ${round.id}, ${playerId}, ${side}, ${stake})
+        VALUES (${betId}, ${roundId}, ${playerId}, ${side}, ${stake})
         RETURNING ${iso(sql`created_at`)} AS created_at`);
-      return { betId, roundId: Number(round.id), side, stake, createdAt: inserted[0]!.created_at };
+      return { betId, roundId: Number(roundId), side, stake, createdAt: inserted[0]!.created_at };
     });
   }
 

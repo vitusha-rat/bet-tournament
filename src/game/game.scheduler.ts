@@ -1,14 +1,15 @@
 import { BeforeApplicationShutdown, Injectable, Logger, OnApplicationBootstrap } from '@nestjs/common';
 import { TournamentsService } from '../tournaments/tournaments.service.js';
+import { DEMO_TOURNAMENT_NAME } from './demo-tournament.js';
 import { OutboxService } from './outbox.service.js';
 import { RoundsService } from './rounds.service.js';
 
 const TICK_MS = 1_000;
 const OUTBOX_MS = 2_000;
-const DAY_MS = 86_400_000;
-export const DEMO_TOURNAMENT_NAME = 'Демо-турнир';
+const HOUR_MS = 3_600_000;
+const DAY_MS = 24 * HOUR_MS;
 
-/** Runs the round ticker and the outbox loop; each loop never overlaps itself. */
+/** Runs the round ticker, the outbox loop and the hourly demo tournament check; each loop never overlaps itself. */
 @Injectable()
 export class GameScheduler implements OnApplicationBootstrap, BeforeApplicationShutdown {
   private readonly logger = new Logger(GameScheduler.name);
@@ -25,6 +26,7 @@ export class GameScheduler implements OnApplicationBootstrap, BeforeApplicationS
     await this.ensureDemoTournament().catch((error: Error) => this.logger.error(`Demo tournament: ${error.message}`));
     this.loop('tick', TICK_MS, () => this.rounds.tick());
     this.loop('outbox', OUTBOX_MS, () => this.outbox.publishPending());
+    this.loop('tournament', HOUR_MS, () => this.ensureDemoTournament(), false);
   }
 
   async beforeApplicationShutdown(): Promise<void> {
@@ -32,11 +34,11 @@ export class GameScheduler implements OnApplicationBootstrap, BeforeApplicationS
     await Promise.allSettled([...this.running.values()]);
   }
 
-  /** Keeps one demo tournament running: creates it if nothing is running or upcoming, extends it if it ends within a day. */
+  /** Touches only the tournament named DEMO_TOURNAMENT_NAME: creates it if none runs or is upcoming, extends it if it ends within a day. */
   async ensureDemoTournament(): Promise<void> {
-    const all = await this.tournaments.list();
-    const running = all.filter((t) => t.status === 'running').sort((a, b) => b.endsAt.localeCompare(a.endsAt))[0];
-    if (!running && !all.some((t) => t.status === 'upcoming')) {
+    const demo = (await this.tournaments.list()).filter((t) => t.name === DEMO_TOURNAMENT_NAME);
+    const running = demo.filter((t) => t.status === 'running').sort((a, b) => b.endsAt.localeCompare(a.endsAt))[0];
+    if (!running && !demo.some((t) => t.status === 'upcoming')) {
       const startsAt = new Date(Date.now() + 2_000);
       const created = await this.tournaments.create({
         name: DEMO_TOURNAMENT_NAME,
@@ -48,11 +50,11 @@ export class GameScheduler implements OnApplicationBootstrap, BeforeApplicationS
     }
     if (running && new Date(running.endsAt).getTime() - Date.now() < DAY_MS) {
       await this.tournaments.update(running.id, { endsAt: new Date(Date.now() + 7 * DAY_MS).toISOString() });
-      this.logger.log(`Extended tournament ${running.id} by 7 days`);
+      this.logger.log(`Extended demo tournament ${running.id} by 7 days`);
     }
   }
 
-  private loop(name: string, everyMs: number, step: () => Promise<unknown>): void {
+  private loop(name: string, everyMs: number, step: () => Promise<unknown>, immediately = true): void {
     const run = () => {
       if (this.running.has(name)) return;
       const work = step()
@@ -60,7 +62,7 @@ export class GameScheduler implements OnApplicationBootstrap, BeforeApplicationS
         .finally(() => this.running.delete(name));
       this.running.set(name, work);
     };
-    run();
+    if (immediately) run();
     this.timers.push(setInterval(run, everyMs));
   }
 }

@@ -6,6 +6,7 @@ import { RoutingKey } from '../rabbit/topology.js';
 import { iso } from './rounds.service.js';
 
 const BATCH_ROUNDS = 20;
+const BATCH_ROLLBACKS = 100;
 
 interface FinishedRound extends Record<string, unknown> {
   id: string;
@@ -21,7 +22,8 @@ interface StoredBet extends Record<string, unknown> {
 }
 
 /**
- * Publishes the events of finished rounds and marks a round published only after every message is confirmed.
+ * Publishes the events of finished rounds and the rollbacks requested from the demo API, and marks each published
+ * only after every message is confirmed.
  * Payloads are rebuilt from stored data, so a repeated batch is byte-identical and the scorer drops it by betId.
  */
 @Injectable()
@@ -33,8 +35,12 @@ export class OutboxService {
     private readonly rabbit: RabbitService,
   ) {}
 
-  /** Returns how many rounds were published. */
+  /** Returns how many rounds and single-bet rollbacks were published. */
   async publishPending(): Promise<number> {
+    return (await this.publishRounds()) + (await this.publishRollbacks());
+  }
+
+  private async publishRounds(): Promise<number> {
     const { rows: rounds } = await this.db.execute<FinishedRound>(sql`
       SELECT id, status, ${iso(sql`closes_at`)} AS closes_at
       FROM game.rounds
@@ -64,5 +70,21 @@ export class OutboxService {
       this.logger.log(`Round ${round.id} published: ${bets.length} ${round.status === 'resolved' ? 'settled' : 'rollback'} events`);
     }
     return rounds.length;
+  }
+
+  private async publishRollbacks(): Promise<number> {
+    const { rows } = await this.db.execute<{ bet_id: string }>(sql`
+      SELECT bet_id FROM game.bets
+      WHERE rolled_back_at IS NOT NULL AND rollback_published_at IS NULL
+      ORDER BY rolled_back_at, bet_id
+      LIMIT ${BATCH_ROLLBACKS}`);
+    if (rows.length === 0) return 0;
+
+    await Promise.all(rows.map((bet) => this.rabbit.publish(RoutingKey.Rollback, { betId: bet.bet_id })));
+    await this.db.execute(sql`
+      UPDATE game.bets SET rollback_published_at = clock_timestamp()
+      WHERE bet_id IN (${sql.join(rows.map((bet) => sql`${bet.bet_id}`), sql`, `)}) AND rollback_published_at IS NULL`);
+    this.logger.log(`Published ${rows.length} bet.rollback events`);
+    return rows.length;
   }
 }

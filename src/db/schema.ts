@@ -97,7 +97,7 @@ export const gameRounds = game.table(
     cancelReason: text('cancel_reason'),
     publishedAt: ts('published_at'),
   },
-  (t) => [index('rounds_unpublished_idx').on(t.closesAt).where(sql`${t.publishedAt} IS NULL`)],
+  (t) => [index('rounds_unpublished_idx').on(t.closesAt).where(sql`${t.publishedAt} IS NULL`), index('rounds_opens_idx').on(t.opensAt.desc())],
 );
 
 export const gameBets = game.table(
@@ -112,6 +112,13 @@ export const gameBets = game.table(
     isBot: boolean('is_bot').notNull().default(false),
     createdAt: ts('created_at').notNull().defaultNow(),
     rolledBackAt: ts('rolled_back_at'),
+    rollbackPublishedAt: ts('rollback_published_at'),
   },
-  (t) => [index('game_bets_round_idx').on(t.roundId), index('game_bets_player_idx').on(t.playerId, t.createdAt.desc())],
+  (t) => [
+    index('game_bets_round_idx').on(t.roundId),
+    index('game_bets_player_idx').on(t.playerId, t.createdAt.desc()),
+    index('game_bets_rollback_unpublished_idx')
+      .on(t.rolledBackAt)
+      .where(sql`${t.rolledBackAt} IS NOT NULL AND ${t.rollbackPublishedAt} IS NULL`),
+  ],
 );

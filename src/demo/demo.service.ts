@@ -3,12 +3,11 @@ import Big from 'big.js';
 import { sql } from 'drizzle-orm';
 import { APP_CONFIG, type AppConfig } from '../config/config.js';
 import { DB, type Db } from '../db/db.module.js';
-import { DEMO_TOURNAMENT_NAME } from '../game/game.scheduler.js';
+import { DEMO_TOURNAMENT_NAME } from '../game/demo-tournament.js';
 import type { CancelReason, Side } from '../game/payout.js';
 import { PRICE_FEED, type PriceFeed } from '../game/price-feed.js';
 import { iso, RoundsService } from '../game/rounds.service.js';
 import { RabbitService } from '../rabbit/rabbit.service.js';
-import { RoutingKey } from '../rabbit/topology.js';
 import { TournamentsService } from '../tournaments/tournaments.service.js';
 import { planBurst } from './burst.js';
 import type { DemoPlayer } from './demo-auth.guard.js';
@@ -147,12 +146,12 @@ export class DemoService {
     };
   }
 
-  async placeBet(player: DemoPlayer, side: Side, amount: string): Promise<MyBet> {
-    const bet = await this.rounds.placeBet(player.playerId, side, amount);
+  async placeBet(player: DemoPlayer, side: Side, amount: string, roundId?: number): Promise<MyBet> {
+    const bet = await this.rounds.placeBet(player.playerId, side, amount, roundId);
     return { ...bet, stake: money(bet.stake)!, winAmount: null, status: 'pending' };
   }
 
-  /** Rolls back the player's latest game bet that already went out as bet.settled. Returns its betId or null. */
+  /** Marks the player's latest game bet that already went out as bet.settled for rollback; the outbox publishes it. Returns its betId or null. */
   rollbackLast(player: DemoPlayer): Promise<string | null> {
     return this.db.transaction(async (tx) => {
       const { rows } = await tx.execute<{ bet_id: string }>(sql`
@@ -163,7 +162,6 @@ export class DemoService {
         FOR UPDATE OF b`);
       const betId = rows[0]?.bet_id;
       if (!betId) return null;
-      await this.rabbit.publish(RoutingKey.Rollback, { betId });
       await tx.execute(sql`UPDATE game.bets SET rolled_back_at = clock_timestamp() WHERE bet_id = ${betId}`);
       return betId;
     });
@@ -214,10 +212,10 @@ export class DemoService {
              ${iso(sql`r.opens_at`)} AS opens_at, ${iso(sql`r.locks_at`)} AS locks_at, ${iso(sql`r.closes_at`)} AS closes_at,
              coalesce(sum(b.stake) FILTER (WHERE b.side = 'up'), 0)::text AS pool_up,
              coalesce(sum(b.stake) FILTER (WHERE b.side = 'down'), 0)::text AS pool_down
-      FROM (SELECT * FROM game.rounds ORDER BY id DESC LIMIT 6) r
+      FROM (SELECT * FROM game.rounds ORDER BY opens_at DESC LIMIT 6) r
       LEFT JOIN game.bets b ON b.round_id = r.id
       GROUP BY r.id, r.status, r.lock_price, r.close_price, r.winning_side, r.cancel_reason, r.opens_at, r.locks_at, r.closes_at
-      ORDER BY r.id DESC`);
+      ORDER BY r.opens_at DESC`);
     return rows;
   }
 

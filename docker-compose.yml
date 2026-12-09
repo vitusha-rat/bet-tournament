@@ -26,6 +26,9 @@ services:
     build: .
     env_file: [{ path: .env, required: false }]
     environment:
+      ROLES: api,consumer,game
+      NODE_ENV: ${NODE_ENV:-development}
+      DEMO_DEV_AUTH: ${DEMO_DEV_AUTH:-true}
       DATABASE_URL: postgres://tournament:tournament@postgres:5432/tournament
       RABBITMQ_URL: amqp://guest:guest@rabbitmq:5672
       ADMIN_API_KEY: ${ADMIN_API_KEY:-local-admin-key-change-me}
