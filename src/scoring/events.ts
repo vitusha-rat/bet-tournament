@@ -13,7 +13,13 @@ function normalizeNumber(n: number): string | null {
   return Number(s) === n ? s : null;
 }
 
-const id = z.string().min(1).max(128).refine((v) => v.trim() === v, 'no surrounding whitespace');
+// Postgres text rejects NUL and lone surrogates, so such ids would fail the insert on every redelivery.
+const id = z
+  .string()
+  .min(1)
+  .max(128)
+  .refine((v) => v.trim() === v, 'no surrounding whitespace')
+  .refine((v) => !/[\p{Cc}\p{Cs}]/u.test(v), 'no control characters or unpaired surrogates');
 
 export const betSettledSchema = z
   .object({

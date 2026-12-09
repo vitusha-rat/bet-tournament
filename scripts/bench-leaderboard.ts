@@ -23,6 +23,8 @@ if (!adminUrl) {
   process.exit(2);
 }
 const benchDb = values['bench-db'] ?? 'bench_leaderboard';
+// The database is dropped and recreated, so only a throwaway bench_* name is accepted.
+if (!/^bench_[a-z0-9_]+$/.test(benchDb)) throw new Error(`--bench-db must match bench_[a-z0-9_]+, got ${benchDb}`);
 const sizes = (values.sizes ?? '10000,100000,1000000').split(',').map(Number);
 const queryCount = Number(values.queries ?? 200);
 const WARMUP = 20;

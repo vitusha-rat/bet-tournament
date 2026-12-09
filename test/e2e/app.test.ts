@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import 'reflect-metadata';
 import type { INestApplication } from '@nestjs/common';
 import { NestFactory } from '@nestjs/core';
@@ -91,13 +92,15 @@ it('dead-letters bad events with a reason', async () => {
   await publish('bet.settled', JSON.stringify({ betId: 'bad', playerId: 'p', currency: 'USD', stake: -1, winAmount: 1, settledAt: '2026-01-10T10:00:00Z' }));
   await publish('bet.settled', JSON.stringify({ betId: 'q2', playerId: 'bob', currency: 'USD', stake: 100, winAmount: 999, settledAt: '2026-01-10T10:00:00Z' }));
   await publish('bet.settled', JSON.stringify({ betId: 'fx', playerId: 'p', currency: 'JPY', stake: 1, winAmount: 2, settledAt: '2026-01-10T10:00:00Z' }));
+  await publish('bet.settled', JSON.stringify({ betId: 'tz', playerId: 'p', currency: 'USD', stake: 1, winAmount: 2, settledAt: '2026-01-10T10:00:00+16:00' }));
+  await publish('bet.rollback', '{"betId":"\\ud800"}');
 
   const reasons: string[] = [];
   await eventually(async () => {
     reasons.push(...(await dlqReasons()));
-    return reasons.length >= 4 ? true : undefined;
+    return reasons.length >= 6 ? true : undefined;
   });
-  expect(reasons.sort()).toEqual(['invalid_json', 'invalid_payload', 'settled_conflict', 'unknown_currency']);
+  expect(reasons.sort()).toEqual(['invalid_json', 'invalid_payload', 'invalid_payload', 'invalid_payload', 'settled_conflict', 'unknown_currency']);
 });
 
 it('refuses to report an unroutable publish as sent', async () => {
@@ -175,7 +178,7 @@ describe('tournaments API', () => {
   });
 });
 
-it('rate-limits clients by IP but never the health check', async () => {
+it('rate-limits clients by IP across routes but never the health check', async () => {
   const config = testConfig({ DATABASE_URL: pgEnv.url, RABBITMQ_URL: rabbit.getAmqpUrl(), ROLES: 'api', RATE_LIMIT_PER_SECOND: '3' });
   const limited = await NestFactory.create(AppModule.forRoot(config), { logger: ['error'] });
   await limited.listen(0);
@@ -187,6 +190,7 @@ it('rate-limits clients by IP but never the health check', async () => {
     const rejected = await fetch(`${url}/tournaments`);
     expect(rejected.status).toBe(429);
     expect(await rejected.json()).toMatchObject({ message: 'Слишком много запросов, подождите немного' });
+    expect((await fetch(`${url}/tournaments/${randomUUID()}`)).status).toBe(429);
     const health = await Promise.all(Array.from({ length: 6 }, () => fetch(`${url}/health`).then((r) => r.status)));
     expect(health.every((s) => s === 200)).toBe(true);
   } finally {

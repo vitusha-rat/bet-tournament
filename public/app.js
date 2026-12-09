@@ -6,6 +6,7 @@ const AMOUNTS = [1, 5, 10, 25, 50, 100];
 const CANDLE_MS = 10000;
 const CHART_SPAN_MS = 3 * 60000;
 const PRICE_STALE_MS = 6000;
+const PRICE_RETRY_MS = 15000;
 const MAX_POSITIONS = 4;
 
 // telegram-web-app.js also defines WebApp in a plain browser; it counts only when Telegram passed initData.
@@ -446,13 +447,22 @@ function setQuote(q) {
 const priceFresh = () => Boolean(model.quote && model.quote.fresh && Date.now() - model.quoteSeenAt < PRICE_STALE_MS);
 
 let priceSource = null;
+let priceRetry = null;
 function streamPrice(on) {
   if (!window.EventSource) return;
+  clearTimeout(priceRetry);
   if (!on) { if (priceSource) priceSource.close(); priceSource = null; return; }
   if (priceSource) return;
-  priceSource = new EventSource('/demo/price/stream');
-  priceSource.onmessage = (e) => {
+  const source = new EventSource('/demo/price/stream');
+  priceSource = source;
+  source.onmessage = (e) => {
     try { setQuote(JSON.parse(e.data)); } catch { /* пропускаем битое сообщение */ }
+  };
+  // После ответа 429 или 503 браузер сам не переподключается; пока потока нет, цену приносит опрос состояния.
+  source.onerror = () => {
+    if (source.readyState !== EventSource.CLOSED || priceSource !== source) return;
+    priceSource = null;
+    priceRetry = setTimeout(() => streamPrice(!document.hidden), PRICE_RETRY_MS);
   };
 }
 
@@ -763,10 +773,14 @@ function placeBet(side) {
 function rollbackLast() {
   haptic('impact', 'light');
   return act(async () => {
-    await api('/demo/rollback-last', { method: 'POST' });
+    const r = await api('/demo/rollback-last', { method: 'POST' });
     haptic('notify', 'success');
-    showResult('loss', '↶', 'Последняя ставка откачена', 'Вычитаем очки…');
-    watchPoints(resultLine);
+    if (r.won) {
+      showResult('loss', '↶', 'Последняя ставка откачена', 'Вычитаем очки…');
+      watchPoints(resultLine);
+    } else {
+      showResult('loss', '↶', 'Последняя ставка откачена', 'Она не принесла очков, счёт прежний');
+    }
     await pollState();
     setTimeout(pollBoard, 800);
   });

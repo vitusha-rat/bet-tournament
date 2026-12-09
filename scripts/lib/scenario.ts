@@ -140,18 +140,24 @@ export async function runScenario(opts: ScenarioOptions, log: (line: string) => 
       .map(([name, f]) => [player(name), f.points] as [string, number]);
     await waitBoard(opts, tournament.id, prefix, finalTop, 'phase 2');
 
+    // With ROLES including game, demo players score in the same tournament: then only the order of our players is exact.
+    const board = await getLeaderboard(opts.api, tournament.id);
+    const shared = board.top.some((e) => !e.playerId.startsWith(prefix));
+    if (shared) log('the tournament also has demo game players: ranks are checked as an order, not as numbers');
     const rows: string[][] = [['player', 'exp pts', 'got pts', 'exp rank', 'got rank', 'ok']];
-    for (const [name, final] of Object.entries(FINAL)) {
-      const board = await getLeaderboard(opts.api, tournament.id, player(name));
-      const me = board.me;
+    let previousRank = 0;
+    for (const [name, final] of Object.entries(FINAL).sort((a, b) => (a[1].rank ?? Infinity) - (b[1].rank ?? Infinity))) {
+      const me = (await getLeaderboard(opts.api, tournament.id, player(name))).me;
       const gotPoints = me?.points ?? -1;
       const gotRank = me?.rank ?? null;
-      const ok = gotPoints === final.points && gotRank === final.rank;
+      const rankOk =
+        final.rank === null || gotRank === null ? gotRank === final.rank : shared ? gotRank > previousRank : gotRank === final.rank;
+      if (gotRank !== null) previousRank = gotRank;
+      const ok = gotPoints === final.points && rankOk;
       if (!ok) problems.push(`${name}: expected ${final.points} pts / rank ${final.rank}, got ${gotPoints} / ${gotRank}`);
       rows.push([name, String(final.points), String(gotPoints), String(final.rank ?? '-'), String(gotRank ?? '-'), ok ? 'ok' : 'FAIL']);
     }
-    const board = await getLeaderboard(opts.api, tournament.id);
-    const topNames = board.top.map((e) => e.playerId);
+    const topNames = board.top.map((e) => e.playerId).filter((id) => id.startsWith(prefix));
     if (topNames.length !== finalTop.length || !finalTop.every(([id], i) => topNames[i] === id)) {
       problems.push(`top differs: expected ${finalTop.map(([id]) => id).join(',')}, got ${topNames.join(',')}`);
     }

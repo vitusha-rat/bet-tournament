@@ -144,7 +144,8 @@ function printResult(options: StreamJobOptions, result: StreamJobResult): boolea
   log(`latency publish -> bets row (${v.latency.n} samples, db clock skew ${v.clockSkewMs.toFixed(1)} ms removed): p50 ${ms(v.latency.p50)} ms, p95 ${ms(v.latency.p95)} ms, p99 ${ms(v.latency.p99)} ms, max ${ms(v.latency.max)} ms`);
   log(`players with points: expected ${v.playersExpected}, actual ${v.playersActual}; sum of points: expected ${v.sumExpected}, actual ${v.sumActual}`);
   for (const line of v.mismatches) log(`  mismatch ${line}`);
-  const ok = v.mismatches.length === 0 && v.sumExpected === v.sumActual && result.unroutable === 0;
+  if (v.timedOut) log(`  timed out before every bet reached the database`);
+  const ok = !v.timedOut && v.mismatches.length === 0 && v.sumExpected === v.sumActual && result.unroutable === 0;
   log(ok ? 'CHECK PASS' : 'CHECK FAIL');
   return ok;
 }

@@ -9,7 +9,6 @@ import { resolveRound, type CancelReason, type Side } from './payout.js';
 import { PRICE_FEED, type PriceFeed } from './price-feed.js';
 
 export const TICK_LOCK_KEY = 7_340_101;
-export const PRICE_GRACE_SECONDS = 15;
 export const MAX_BETS_PER_ROUND = 5;
 
 export class RoundClosedError extends Error {}
@@ -30,7 +29,6 @@ interface DueRound extends Record<string, unknown> {
   lock_price: string | null;
   /** locks_at for an open round, closes_at for a locked one, epoch ms. */
   at_ms: number;
-  expired: boolean;
 }
 
 /** Round lifecycle: open (bets) -> locked (lock price fixed) -> resolved | cancelled. */
@@ -112,7 +110,8 @@ export class RoundsService {
 
   /**
    * At most one transition per round per tick; the row lock is the same one placeBet takes. The price is the one at
-   * locks_at or closes_at, not at the moment of the tick; if the feed had none, the round waits PRICE_GRACE_SECONDS and is cancelled.
+   * locks_at or closes_at, not at the moment of the tick. The tape is stamped by this process's clock, so the round waits
+   * until that clock passes the moment too; after that no trade can still land before it, and a missing price cancels the round.
    */
   private async advance(tx: Tx, roundId: string): Promise<void> {
     const { rows } = await tx.execute<DueRound>(sql`
@@ -123,14 +122,12 @@ export class RoundsService {
           AND ((status = 'open' AND locks_at <= clock_timestamp()) OR (status = 'locked' AND closes_at <= clock_timestamp()))
         FOR UPDATE
       )
-      SELECT id, status, lock_price, (extract(epoch FROM due_at) * 1000)::float8 AS at_ms,
-             clock_timestamp() > due_at + make_interval(secs => ${PRICE_GRACE_SECONDS}) AS expired
-      FROM r`);
+      SELECT id, status, lock_price, (extract(epoch FROM due_at) * 1000)::float8 AS at_ms FROM r`);
     const round = rows[0];
-    if (!round) return;
+    if (!round || Date.now() <= round.at_ms) return;
     const price = this.prices.priceAt(round.at_ms);
     if (price === null) {
-      if (round.expired) await this.cancel(tx, roundId, 'price_unavailable');
+      await this.cancel(tx, roundId, 'price_unavailable');
       return;
     }
 

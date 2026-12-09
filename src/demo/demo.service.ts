@@ -155,19 +155,22 @@ export class DemoService {
     return { ...bet, stake: money(bet.stake)!, winAmount: null, status: 'pending' };
   }
 
-  /** Marks the player's latest game bet that already went out as bet.settled for rollback; the outbox publishes it. Returns its betId or null. */
-  rollbackLast(player: DemoPlayer): Promise<string | null> {
+  /**
+   * Marks the player's latest game bet that already went out as bet.settled for rollback; the outbox publishes it.
+   * `won` tells the client whether the bet had a net win, since only those carry points to take back.
+   */
+  rollbackLast(player: DemoPlayer): Promise<{ betId: string; won: boolean } | null> {
     return this.db.transaction(async (tx) => {
-      const { rows } = await tx.execute<{ bet_id: string }>(sql`
-        SELECT b.bet_id FROM game.bets b JOIN game.rounds r ON r.id = b.round_id
+      const { rows } = await tx.execute<{ bet_id: string; won: boolean }>(sql`
+        SELECT b.bet_id, coalesce(b.win_amount > b.stake, false) AS won FROM game.bets b JOIN game.rounds r ON r.id = b.round_id
         WHERE b.player_id = ${player.playerId} AND b.rolled_back_at IS NULL
           AND r.status = 'resolved' AND r.published_at IS NOT NULL
         ORDER BY b.created_at DESC, b.bet_id DESC LIMIT 1
         FOR UPDATE OF b`);
-      const betId = rows[0]?.bet_id;
-      if (!betId) return null;
-      await tx.execute(sql`UPDATE game.bets SET rolled_back_at = clock_timestamp() WHERE bet_id = ${betId}`);
-      return betId;
+      const bet = rows[0];
+      if (!bet) return null;
+      await tx.execute(sql`UPDATE game.bets SET rolled_back_at = clock_timestamp() WHERE bet_id = ${bet.bet_id}`);
+      return { betId: bet.bet_id, won: bet.won };
     });
   }
 

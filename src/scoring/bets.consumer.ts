@@ -104,6 +104,8 @@ export class BetsConsumer implements OnApplicationBootstrap, BeforeApplicationSh
         if (error instanceof RetryLaterError) return { requeue: true, error: error.message };
         const code = errorCode(error);
         if (isUnavailable(error, code)) return { pause: true, error: (error as Error).message };
+        // Class 22 is a data exception (overflow, bad encoding): the same payload fails the same way on every retry.
+        if (code?.startsWith('22')) return { ack: true, reason: `data_exception_${code}` };
         if (code && CONTENTION_PG_CODES.has(code) && attempt < MAX_INLINE_ATTEMPTS) {
           await sleep(100 * 2 ** attempt);
           continue;

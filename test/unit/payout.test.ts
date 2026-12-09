@@ -11,7 +11,7 @@ const total = (values: Iterable<string>) => [...values].reduce((sum, v) => sum.p
 
 describe('resolveRound', () => {
   it('pays winners whole cents and gives the leftover cent to the largest remainder', () => {
-    const out = resolveRound(bets, '100000', '100001', 0.05);
+    const out = resolveRound(bets, '100000', '100001', '0.05');
     expect(out.kind).toBe('resolved');
     if (out.kind !== 'resolved') return;
     expect(out.winningSide).toBe('up');
@@ -31,7 +31,7 @@ describe('resolveRound', () => {
       ],
       '2',
       '1',
-      0,
+      '0',
     );
     if (out.kind !== 'resolved') throw new Error('expected resolved');
     expect(Object.fromEntries(out.payouts)).toEqual({ x: '1.01', y: '1.00', z: '1.00', u: '0.00' });
@@ -46,7 +46,7 @@ describe('resolveRound', () => {
         side: i === 0 ? 'up' : i === 1 ? 'down' : rand() < 0.5 ? 'up' : 'down',
         stake: (1 + Math.floor(rand() * 100_000) / 100).toFixed(2),
       }));
-      const fee = [0, 0.05, 0.033, 0.5][round % 4]!;
+      const fee = ['0', '0.05', '0.033', '0.5'][round % 4]!;
       const out = resolveRound(roundBets, '100', rand() < 0.5 ? '99' : '101', fee);
       if (out.kind !== 'resolved') throw new Error('expected resolved');
       const pool = total(roundBets.map((b) => b.stake));
@@ -57,10 +57,10 @@ describe('resolveRound', () => {
   });
 
   it('cancels when price is unchanged', () => {
-    expect(resolveRound(bets, '100000.5', '100000.50', 0.05)).toEqual({ kind: 'cancelled', reason: 'price_unchanged' });
+    expect(resolveRound(bets, '100000.5', '100000.50', '0.05')).toEqual({ kind: 'cancelled', reason: 'price_unchanged' });
   });
 
   it('cancels when nobody bet on one side', () => {
-    expect(resolveRound(bets.slice(0, 2), '1', '2', 0.05)).toEqual({ kind: 'cancelled', reason: 'one_sided' });
+    expect(resolveRound(bets.slice(0, 2), '1', '2', '0.05')).toEqual({ kind: 'cancelled', reason: 'one_sided' });
   });
 });

@@ -1,0 +1,1 @@
+CREATE INDEX "rounds_active_idx" ON "game"."rounds" USING btree ("id") WHERE "game"."rounds"."status" IN ('open', 'locked');

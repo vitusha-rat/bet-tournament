@@ -122,7 +122,8 @@ describe('concurrency', () => {
     const events = Array.from({ length: 60 }, (_, i) =>
       settled({ betId: `c${i}`, winAmount: String(100 + i + 1), settledAt: `2026-01-01T10:${String(i).padStart(2, '0')}:00Z` }),
     );
-    const rolledBack = new Set(events.filter((_, i) => i % 3 === 0).map((e) => e.betId));
+    // The latest bet is rolled back too, so reachedAt has to fall back to an earlier one.
+    const rolledBack = new Set(events.filter((_, i) => i % 3 === 0 || i === events.length - 1).map((e) => e.betId));
 
     await Promise.all([
       ...events.flatMap((e) => [scoring.settle(e), scoring.settle(e)]),

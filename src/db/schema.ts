@@ -97,7 +97,12 @@ export const gameRounds = game.table(
     cancelReason: text('cancel_reason'),
     publishedAt: ts('published_at'),
   },
-  (t) => [index('rounds_unpublished_idx').on(t.closesAt).where(sql`${t.publishedAt} IS NULL`), index('rounds_opens_idx').on(t.opensAt.desc())],
+  (t) => [
+    index('rounds_unpublished_idx').on(t.closesAt).where(sql`${t.publishedAt} IS NULL`),
+    index('rounds_opens_idx').on(t.opensAt.desc()),
+    // The tick looks for due rounds every second; only the last two or three are open or locked.
+    index('rounds_active_idx').on(t.id).where(sql`${t.status} IN ('open', 'locked')`),
+  ],
 );
 
 export const gameBets = game.table(

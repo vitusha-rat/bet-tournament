@@ -124,10 +124,12 @@ export class CoinbasePriceFeed implements PriceFeed, OnModuleInit, OnModuleDestr
 
   private watch(): void {
     const now = Date.now();
-    if (this.socket?.readyState !== WebSocket.CLOSED && now - this.lastMessageAt > SILENCE_RECONNECT_MS) {
+    const socket = this.socket;
+    if (socket && socket.readyState !== WebSocket.CLOSED && now - this.lastMessageAt > SILENCE_RECONNECT_MS) {
       this.logger.warn('Coinbase WebSocket is silent, reconnecting');
-      this.lastMessageAt = now;
-      this.socket?.close();
+      // A half-open socket may never fire 'close', so the new one does not wait for it; the old one's late 'close' is ignored.
+      this.connect();
+      socket.close();
     }
     if (now - (this.tape.latest()?.at ?? 0) >= REST_AFTER_MS) void this.poll();
 

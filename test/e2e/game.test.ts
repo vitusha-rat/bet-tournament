@@ -224,7 +224,7 @@ describe('game', () => {
     ]);
   });
 
-  it('cancels a round whose lock price did not arrive within the grace period', async () => {
+  it('cancels a round when the feed had no price at locks_at', async () => {
     await insertRound(401, -50, -20, 10);
     await insertBets(401, [['alice', 'up', '10.00']]);
     await rounds.tick();
@@ -269,7 +269,7 @@ describe('game', () => {
     await waitFor(() => captured.length === 2);
     captured.length = 0;
 
-    expect(await demo.rollbackLast({ playerId: 'alice', name: 'alice' })).toBe('g701-alice');
+    expect(await demo.rollbackLast({ playerId: 'alice', name: 'alice' })).toEqual({ betId: 'g701-alice', won: true });
     await sleep(300);
     expect(captured).toEqual([]);
 

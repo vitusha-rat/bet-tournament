@@ -4,7 +4,7 @@
 
 Стек: NestJS 12, PostgreSQL 18, RabbitMQ 4.3, Drizzle ORM, TypeScript.
 
-Демо в Telegram: [@testtapapp_bot](https://t.me/testtapapp_bot), кнопка «Играть» (Mini App: https://94-241-172-162.sslip.io/app/). Там игра «BTC вверх или вниз» на живом свечном графике, которая порождает настоящие ставки, кнопки «откатить» и «залп ставок» и вкладка мест со своей позицией. Локально тот же экран открывается без Telegram: http://localhost:3000/app/?dev=имя.
+Демо в Telegram: [@testtapapp_bot](https://t.me/testtapapp_bot), кнопка «Играть» (Mini App: https://94-241-172-162.sslip.io/app/). Там игра «BTC вверх или вниз» на живом свечном графике, которая порождает настоящие ставки, кнопки «откатить» и «залп ставок» и вкладка «Лидерборд» со своей позицией. Локально тот же экран открывается без Telegram: http://localhost:3000/app/?dev=имя.
 
 ## Запуск
 
@@ -12,7 +12,7 @@
 docker compose up --build
 ```
 
-Поднимутся Postgres, RabbitMQ (панель: http://localhost:15672, guest/guest) и сервис на http://localhost:3000. Миграции применяются при старте. Демо-игра сама создаёт турнир на неделю; боты игры — обычные игроки и получают очки во всех идущих турнирах. Роль игры требует демо-режима: `TELEGRAM_BOT_TOKEN` для Mini App или `DEMO_DEV_AUTH=true` при `NODE_ENV=development` для входа без Telegram. Compose запускает локальный профиль с входом без Telegram, без этих настроек сервис с ролью игры не стартует.
+Поднимутся Postgres, RabbitMQ (панель: http://localhost:15672, guest/guest) и сервис на http://localhost:3000. Миграции применяются при старте. Демо-игра сама создаёт турнир на неделю; боты игры — обычные игроки и получают очки во всех идущих турнирах. Роль игры требует демо-режима: `TELEGRAM_BOT_TOKEN` для Mini App или `DEMO_DEV_AUTH=true` при `NODE_ENV=development` для входа без Telegram. Compose запускает локальный профиль с входом без Telegram, без этих настроек сервис с ролью игры не стартует. Все переменные окружения с пояснениями — в [.env.example](.env.example); если рядом лежит `.env`, compose берёт значения из него.
 
 Проверить всё сквозным сценарием на запущенном стеке:
 
@@ -20,6 +20,8 @@ docker compose up --build
 npm ci
 npm run produce -- scenario --api http://localhost:3000 --admin-key local-admin-key-change-me
 ```
+
+Ключ администратора по умолчанию — `local-admin-key-change-me`; если в `.env` задан `ADMIN_API_KEY`, нужен он.
 
 Сценарий создаёт турнир и публикует неудобные случаи: дубли, конфликт, откат до и после расчёта, неизвестную валюту, битый JSON. Потом сверяет лидерборд и DLQ с заранее посчитанной таблицей.
 

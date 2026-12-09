@@ -34,6 +34,8 @@ export interface StreamJobResult {
     mismatches: string[];
     sumExpected: number;
     sumActual: number;
+    /** Not every bet reached the database before the timeout; matching points alone would hide lost zero-point bets. */
+    timedOut: boolean;
   };
 }
 
@@ -114,7 +116,8 @@ export async function runStreamJob(opts: StreamJobOptions, log: (line: string) =
       }
       await sleep(250);
     }
-    if (doneAt === 0) {
+    const timedOut = doneAt === 0;
+    if (timedOut) {
       doneAt = Date.now();
       actual = await readScores(pool, opts.tournamentId, prefix);
     }
@@ -136,6 +139,7 @@ export async function runStreamJob(opts: StreamJobOptions, log: (line: string) =
       mismatches: diff(expected.points, actual).slice(0, 10),
       sumExpected: expected.totalPoints,
       sumActual: [...actual.values()].reduce((a, b) => a + b, 0),
+      timedOut,
     };
     return result;
   } finally {

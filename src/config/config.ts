@@ -36,7 +36,12 @@ const envSchema = z.object({
   CONSUMER_PREFETCH: z.coerce.number().int().positive().default(50),
   DB_POOL_SIZE: z.coerce.number().int().positive().default(10),
   GAME_ROUND_SECONDS: z.coerce.number().int().min(5).default(30),
-  GAME_FEE: z.coerce.number().min(0).max(0.5).default(0.05),
+  // Share of the pool as a decimal string, like every other money figure.
+  GAME_FEE: z
+    .string()
+    .regex(/^0(\.\d{1,4})?$/, 'GAME_FEE must be a decimal below 1 with at most 4 fractional digits')
+    .refine((v) => Number(v) <= 0.5, 'GAME_FEE must be at most 0.5')
+    .default('0.05'),
   GAME_BOTS_MIN: z.coerce.number().int().min(0).default(3),
   GAME_BOTS_MAX: z.coerce.number().int().min(0).default(6),
   // Reverse proxies in front of the app whose X-Forwarded-For is trusted; 0 without a proxy, or anyone can fake their IP.
@@ -51,6 +56,9 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
   const parsed = envSchema.safeParse({ ...env, RATES_TO_USD: env.RATES_TO_USD ?? '{"USD":1}' });
   if (!parsed.success) {
     throw new Error(`Invalid configuration:\n${z.prettifyError(parsed.error)}`);
+  }
+  if (parsed.data.ROLES.includes('game') && !parsed.data.RATES_TO_USD.has('USD')) {
+    throw new Error('Invalid configuration:\nROLES=game publishes USD bets, so RATES_TO_USD must include USD');
   }
   if (parsed.data.ROLES.includes('game') && !demoEnabled(parsed.data)) {
     throw new Error(

@@ -16,7 +16,15 @@ const PG_POOL = Symbol('PG_POOL');
       provide: PG_POOL,
       inject: [APP_CONFIG],
       useFactory: (config: AppConfig) => {
-        const pool = new pg.Pool({ connectionString: config.DATABASE_URL, max: config.DB_POOL_SIZE });
+        // Bounded waits: a stuck query or a dead connection fails the request instead of holding a pool slot forever.
+        const pool = new pg.Pool({
+          connectionString: config.DATABASE_URL,
+          max: config.DB_POOL_SIZE,
+          connectionTimeoutMillis: 5_000,
+          keepAlive: true,
+          statement_timeout: 30_000,
+          idle_in_transaction_session_timeout: 60_000,
+        });
         // An idle client dropped by the server emits 'error' on the pool; unhandled, it would crash the process.
         pool.on('error', (error) => new Logger('Postgres').warn(`Idle client error: ${error.message}`));
         return pool;

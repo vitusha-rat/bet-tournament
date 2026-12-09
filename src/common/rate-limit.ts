@@ -8,6 +8,8 @@ const WINDOWS = { second: 1_000, minute: 60_000 } as const;
 export function rateLimitModule(config: AppConfig): DynamicModule {
   return ThrottlerModule.forRoot({
     errorMessage: 'Слишком много запросов, подождите немного',
+    // The default key includes the controller and handler, which would give every route its own budget.
+    generateKey: (_context, tracker, window) => `${window}:${tracker}`,
     throttlers: [
       { name: 'second', ttl: WINDOWS.second, limit: config.RATE_LIMIT_PER_SECOND },
       { name: 'minute', ttl: WINDOWS.minute, limit: config.RATE_LIMIT_PER_MINUTE },

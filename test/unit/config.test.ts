@@ -7,6 +7,9 @@ describe('config', () => {
     expect(() => loadConfig({ ...base, ROLES: 'api,consumer,game' })).toThrow(/ROLES=game requires the demo/);
     expect(() => loadConfig({ ...base, ROLES: 'game', DEMO_DEV_AUTH: 'true', NODE_ENV: 'production' })).toThrow(/ROLES=game requires the demo/);
     expect(loadConfig({ ...base, ROLES: 'api,game', DEMO_DEV_AUTH: 'true', NODE_ENV: 'development' }).ROLES).toEqual(['api', 'game']);
+    expect(() => loadConfig({ ...base, ROLES: 'game', DEMO_DEV_AUTH: 'true', NODE_ENV: 'development', RATES_TO_USD: '{"EUR":1.08}' })).toThrow(
+      /must include USD/,
+    );
   });
 
   it('keeps rates exact and within the stored scale', () => {

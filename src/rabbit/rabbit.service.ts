@@ -30,6 +30,7 @@ export class RabbitService implements OnApplicationShutdown {
       confirm: true,
       publishTimeout: PUBLISH_TIMEOUT_MS,
       setup: async (channel: Channel) => {
+        this.logChannelErrors(channel, 'publisher');
         channel.on('return', (msg: ConsumeMessage) => {
           if (msg.properties.messageId) this.returned.add(String(msg.properties.messageId));
         });
@@ -86,6 +87,7 @@ export class RabbitService implements OnApplicationShutdown {
         name: `consumer:${queue}`,
         confirm: false,
         setup: async (channel: Channel) => {
+          this.logChannelErrors(channel, `consumer:${queue}`);
           await assertTopology(channel);
           await channel.prefetch(prefetch);
           const { consumerTag } = await channel.consume(queue, (msg) => {
@@ -117,6 +119,11 @@ export class RabbitService implements OnApplicationShutdown {
     await Promise.all([...this.consumers].map((c) => c.close().catch(() => undefined)));
     await this.publisher.close().catch(() => undefined);
     await this.connection.close().catch(() => undefined);
+  }
+
+  /** amqplib throws an 'error' event that has no listener, and the wrapper listens only for 'close' on the raw channel. */
+  private logChannelErrors(channel: Channel, name: string): void {
+    channel.on('error', (error: Error) => this.logger.warn(`RabbitMQ channel ${name} error: ${error.message}`));
   }
 
   private async send(exchange: string, routingKey: string, content: Buffer, headers?: Record<string, unknown>): Promise<void> {

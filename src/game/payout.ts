@@ -19,7 +19,7 @@ const CENT = new Big('0.01');
  * Pari-mutuel in cents: the fee is rounded down once from the pool, winners get whole cents pro rata,
  * and the leftover cents go to the largest fractional remainders (ties by betId). Payouts + fee = pool.
  */
-export function resolveRound(bets: RoundBet[], lockPrice: string, closePrice: string, fee: number): RoundOutcome {
+export function resolveRound(bets: RoundBet[], lockPrice: string, closePrice: string, fee: string): RoundOutcome {
   const pools = { up: new Big(0), down: new Big(0) };
   for (const bet of bets) pools[bet.side] = pools[bet.side].plus(bet.stake);
 
