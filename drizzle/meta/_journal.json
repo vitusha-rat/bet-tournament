@@ -15,6 +15,13 @@
       "when": 1796818637621,
       "tag": "0001_game_bet_rollback",
       "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "7",
+      "when": 1796820563745,
+      "tag": "0002_game_rollback_outbox",
+      "breakpoints": true
     }
   ]
 }

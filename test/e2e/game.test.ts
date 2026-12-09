@@ -1,11 +1,15 @@
 import type { StartedRabbitMQContainer } from '@testcontainers/rabbitmq';
 import amqplib from 'amqplib';
+import { DemoService } from '../../src/demo/demo.service.js';
+import { DEMO_TOURNAMENT_NAME } from '../../src/game/demo-tournament.js';
+import { GameScheduler } from '../../src/game/game.scheduler.js';
 import { OutboxService } from '../../src/game/outbox.service.js';
 import type { PriceFeed } from '../../src/game/price-feed.js';
-import { RoundClosedError, RoundsService } from '../../src/game/rounds.service.js';
+import { BetLimitError, RoundClosedError, RoundsService } from '../../src/game/rounds.service.js';
 import { RabbitService } from '../../src/rabbit/rabbit.service.js';
 import { BETS_EXCHANGE } from '../../src/rabbit/topology.js';
-import { startPostgres, startRabbit, testConfig, type PgEnv } from './env.js';
+import { TournamentsService } from '../../src/tournaments/tournaments.service.js';
+import { insertTournament, startPostgres, startRabbit, testConfig, type PgEnv } from './env.js';
 
 class FakeFeed implements PriceFeed {
   price: string | null = null;
@@ -25,6 +29,8 @@ let rabbit: RabbitService;
 let connection: amqplib.ChannelModel;
 let rounds: RoundsService;
 let outbox: OutboxService;
+let demo: DemoService;
+let scheduler: GameScheduler;
 const feed = new FakeFeed();
 const captured: Captured[] = [];
 
@@ -35,6 +41,9 @@ beforeAll(async () => {
   await rabbit.ready();
   rounds = new RoundsService(env.db, config, feed);
   outbox = new OutboxService(env.db, rabbit);
+  const tournaments = new TournamentsService(env.db);
+  demo = new DemoService(env.db, config, feed, rounds, rabbit, tournaments);
+  scheduler = new GameScheduler(rounds, outbox, tournaments);
 
   connection = await amqplib.connect(broker.getAmqpUrl());
   const channel = await connection.createChannel();
@@ -53,7 +62,7 @@ afterAll(async () => {
 });
 
 beforeEach(async () => {
-  await env.pool.query('TRUNCATE game.bets, game.rounds CASCADE');
+  await env.pool.query('TRUNCATE game.bets, game.rounds, tournaments CASCADE');
   captured.length = 0;
   feed.price = null;
 });
@@ -188,5 +197,74 @@ describe('game', () => {
     await insertBets(401, [['alice', 'up', '10.00']]);
     await rounds.tick();
     expect(await round(401)).toMatchObject({ status: 'cancelled', cancel_reason: 'price_unavailable' });
+  });
+
+  it('rejects a bet that waited for the round lock until after locks_at', async () => {
+    await insertRound(501, -5, 1, 31);
+    const holder = await env.pool.connect();
+    try {
+      await holder.query('BEGIN');
+      await holder.query('SELECT id FROM game.rounds WHERE id = 501 FOR UPDATE');
+      const outcome = rounds.placeBet('alice', 'up', '10.00').then(
+        () => 'accepted',
+        (error: unknown) => error,
+      );
+      await sleep(1_400);
+      await holder.query('COMMIT');
+      expect(await outcome).toBeInstanceOf(RoundClosedError);
+    } finally {
+      holder.release();
+    }
+    expect((await env.pool.query('SELECT 1 FROM game.bets WHERE round_id = 501')).rowCount).toBe(0);
+  });
+
+  it('accepts at most 5 bets per player per round and only for the expected round', async () => {
+    await insertRound(601, -1, 20, 50);
+    for (let i = 0; i < 5; i++) await rounds.placeBet('alice', 'up', '1.00', 601);
+    await expect(rounds.placeBet('alice', 'down', '1.00', 601)).rejects.toBeInstanceOf(BetLimitError);
+    await expect(rounds.placeBet('bob', 'down', '1.00', 600)).rejects.toBeInstanceOf(RoundClosedError);
+    expect((await rounds.placeBet('bob', 'down', '1.00', 601)).roundId).toBe(601);
+  });
+
+  it('publishes a requested rollback from the outbox exactly once', async () => {
+    await insertRound(701, -30, -0.2, 1.2);
+    await insertBets(701, [
+      ['alice', 'up', '10.00'],
+      ['bob', 'down', '10.00'],
+    ]);
+    await playRound(701, '100', '101');
+    expect(await outbox.publishPending()).toBe(1);
+    await waitFor(() => captured.length === 2);
+    captured.length = 0;
+
+    expect(await demo.rollbackLast({ playerId: 'alice', name: 'alice' })).toBe('g701-alice');
+    await sleep(300);
+    expect(captured).toEqual([]);
+
+    expect(await outbox.publishPending()).toBe(1);
+    await waitFor(() => captured.length === 1);
+    expect(captured[0]).toEqual({ routingKey: 'bet.rollback', body: { betId: 'g701-alice' } });
+    expect(await outbox.publishPending()).toBe(0);
+    await sleep(300);
+    expect(captured).toHaveLength(1);
+  });
+
+  it('keeps foreign tournaments untouched and manages only the demo one', async () => {
+    const hour = 3_600_000;
+    const window = () => [new Date(Date.now() - hour).toISOString(), new Date(Date.now() + hour).toISOString()] as const;
+    const foreignId = await insertTournament(env.pool, ...window(), 'Чужой турнир');
+    const endsAt = async (id: string) => (await env.pool.query<{ t: string }>('SELECT ends_at::text AS t FROM tournaments WHERE id = $1', [id])).rows[0]!.t;
+    const foreignEnd = await endsAt(foreignId);
+
+    await scheduler.ensureDemoTournament();
+    await scheduler.ensureDemoTournament();
+    expect(await endsAt(foreignId)).toBe(foreignEnd);
+    const { rows: demoRows } = await env.pool.query<{ id: string }>('SELECT id FROM tournaments WHERE name = $1', [DEMO_TOURNAMENT_NAME]);
+    expect(demoRows).toHaveLength(1);
+
+    const demoId = await insertTournament(env.pool, ...window(), DEMO_TOURNAMENT_NAME);
+    await scheduler.ensureDemoTournament();
+    expect(Date.parse(await endsAt(demoId)) - Date.now()).toBeGreaterThan(6 * 24 * hour);
+    expect(await endsAt(foreignId)).toBe(foreignEnd);
   });
 });

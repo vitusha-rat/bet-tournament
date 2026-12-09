@@ -1,0 +1,3 @@
+ALTER TABLE "game"."bets" ADD COLUMN "rollback_published_at" timestamp(6) with time zone;--> statement-breakpoint
+CREATE INDEX "game_bets_rollback_unpublished_idx" ON "game"."bets" USING btree ("rolled_back_at") WHERE "game"."bets"."rolled_back_at" IS NOT NULL AND "game"."bets"."rollback_published_at" IS NULL;--> statement-breakpoint
+CREATE INDEX "rounds_opens_idx" ON "game"."rounds" USING btree ("opens_at" DESC NULLS LAST);

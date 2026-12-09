@@ -23,7 +23,7 @@ const BASE_EVENTS = 40;
  */
 export function planBurst(playerId: string, currencies: string[], now = Date.now(), rand = Math.random): BurstPlan {
   const pick = <T>(items: readonly T[]): T => items[Math.floor(rand() * items.length)]!;
-  const rivals = Array.from({ length: 3 }, () => `bot:${pick(BOT_NAMES)}`);
+  const rivals = Array.from({ length: 3 }, () => `burst:${pick(BOT_NAMES)}`);
   const players = [playerId, playerId, ...rivals];
   const plan: BurstPlan = { messages: [], settled: 0, duplicates: 0, rollbacks: 0 };
   const sent: BurstMessage[] = [];

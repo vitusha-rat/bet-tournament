@@ -367,7 +367,8 @@ async function act(fn) {
 function placeBet(side) {
   haptic('impact', 'medium');
   return act(async () => {
-    await api('/demo/bets', { method: 'POST', body: { side, amount: model.amount.toFixed(2) } });
+    const open = model.state && model.state.open;
+    await api('/demo/bets', { method: 'POST', body: { side, amount: model.amount.toFixed(2), roundId: open ? open.roundId : undefined } });
     haptic('notify', 'success');
     toast(`Ставка принята: ${side === 'up' ? 'вверх' : 'вниз'}, ${money(model.amount)}`);
     await pollState();

@@ -23,12 +23,12 @@ const envSchema = z.object({
   RABBITMQ_URL: z.string().min(1),
   ROLES: z
     .string()
-    .default('api,consumer,game')
+    .default('api,consumer')
     .transform((s) => s.split(',').map((r) => r.trim()).filter(Boolean))
     .pipe(z.array(z.enum(ROLES)).min(1)),
   RATES_TO_USD: ratesSchema,
   ADMIN_API_KEY: z.string().min(16),
-  NODE_ENV: z.string().default('development'),
+  NODE_ENV: z.enum(['development', 'test', 'production']).default('development'),
   TELEGRAM_BOT_TOKEN: z.string().optional(),
   DEMO_DEV_AUTH: z.stringbool().default(false),
   CONSUMER_PREFETCH: z.coerce.number().int().positive().default(50),
@@ -46,11 +46,16 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
   if (!parsed.success) {
     throw new Error(`Invalid configuration:\n${z.prettifyError(parsed.error)}`);
   }
+  if (parsed.data.ROLES.includes('game') && !demoEnabled(parsed.data)) {
+    throw new Error(
+      'Invalid configuration:\nROLES=game requires the demo: set TELEGRAM_BOT_TOKEN, or DEMO_DEV_AUTH=true with NODE_ENV=development',
+    );
+  }
   return parsed.data;
 }
 
-/** Demo endpoints exist only with a bot token or local dev auth (never in production). */
-export const demoDevAuth = (config: AppConfig): boolean => config.DEMO_DEV_AUTH && config.NODE_ENV !== 'production';
+/** Demo endpoints exist only with a bot token or local dev auth (only with NODE_ENV=development). */
+export const demoDevAuth = (config: AppConfig): boolean => config.DEMO_DEV_AUTH && config.NODE_ENV === 'development';
 export const demoEnabled = (config: AppConfig): boolean => Boolean(config.TELEGRAM_BOT_TOKEN) || demoDevAuth(config);
 
 export const APP_CONFIG = Symbol('APP_CONFIG');

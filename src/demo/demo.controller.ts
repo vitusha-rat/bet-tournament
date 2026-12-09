@@ -13,13 +13,14 @@ import {
 } from '@nestjs/common';
 import Big from 'big.js';
 import { z } from 'zod';
-import { RoundClosedError } from '../game/rounds.service.js';
+import { BetLimitError, MAX_BETS_PER_ROUND, RoundClosedError } from '../game/rounds.service.js';
 import { DemoAuthGuard, Player, type DemoPlayer } from './demo-auth.guard.js';
 import { DemoService, type BurstResult, type DemoState, type MyBet } from './demo.service.js';
 
 const BURST_INTERVAL_MS = 10_000;
 
 const betSchema = z.object({
+  roundId: z.number().int().positive().optional(),
   side: z.enum(['up', 'down'], { error: 'Выберите сторону: вверх или вниз' }),
   amount: z
     .union([z.string().trim(), z.number().finite()])
@@ -47,9 +48,12 @@ export class DemoController {
     const parsed = betSchema.safeParse(body ?? {});
     if (!parsed.success) throw new BadRequestException({ message: parsed.error.issues[0]?.message ?? 'Неверная ставка' });
     try {
-      return await this.demo.placeBet(player, parsed.data.side, parsed.data.amount);
+      return await this.demo.placeBet(player, parsed.data.side, parsed.data.amount, parsed.data.roundId);
     } catch (error) {
       if (error instanceof RoundClosedError) throw new ConflictException({ message: 'Приём ставок на этот раунд закрыт' });
+      if (error instanceof BetLimitError) {
+        throw new HttpException({ message: `Не больше ${MAX_BETS_PER_ROUND} ставок за раунд` }, HttpStatus.TOO_MANY_REQUESTS);
+      }
       throw error;
     }
   }
