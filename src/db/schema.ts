@@ -1,5 +1,5 @@
 import { sql } from 'drizzle-orm';
-import { bigint, boolean, check, index, numeric, pgSchema, pgTable, primaryKey, text, timestamp, uuid } from 'drizzle-orm/pg-core';
+import { bigint, boolean, check, index, numeric, pgSchema, pgTable, primaryKey, text, timestamp, uniqueIndex, uuid } from 'drizzle-orm/pg-core';
 
 const ts = (name: string) => timestamp(name, { withTimezone: true, mode: 'string', precision: 6 });
 
@@ -125,5 +125,31 @@ export const gameBets = game.table(
     index('game_bets_rollback_unpublished_idx')
       .on(t.rolledBackAt)
       .where(sql`${t.rolledBackAt} IS NOT NULL AND ${t.rollbackPublishedAt} IS NULL`),
+  ],
+);
+
+/** Demo balance of a player; it always equals the sum of the player's wallet_ops. Bots have no wallet. */
+export const gameWallets = game.table('wallets', {
+  playerId: text('player_id').primaryKey(),
+  balance: numeric('balance', { precision: 14, scale: 2 }).notNull(),
+  updatedAt: ts('updated_at').notNull().defaultNow(),
+});
+
+/** Ledger of balance changes. A bet gets each kind of entry at most once. */
+export const gameWalletOps = game.table(
+  'wallet_ops',
+  {
+    id: bigint('id', { mode: 'number' }).primaryKey().generatedAlwaysAsIdentity(),
+    playerId: text('player_id').notNull().references(() => gameWallets.playerId),
+    kind: text('kind', { enum: ['grant', 'stake', 'payout', 'refund', 'void', 'topup'] }).notNull(),
+    amount: numeric('amount', { precision: 14, scale: 2 }).notNull(),
+    betId: text('bet_id').references(() => gameBets.betId),
+    createdAt: ts('created_at').notNull().defaultNow(),
+  },
+  (t) => [
+    check('wallet_ops_kind_check', sql`${t.kind} IN ('grant', 'stake', 'payout', 'refund', 'void', 'topup')`),
+    check('wallet_ops_bet_check', sql`(${t.betId} IS NULL) = (${t.kind} IN ('grant', 'topup'))`),
+    uniqueIndex('wallet_ops_bet_kind_idx').on(t.betId, t.kind).where(sql`${t.betId} IS NOT NULL`),
+    index('wallet_ops_player_idx').on(t.playerId),
   ],
 );

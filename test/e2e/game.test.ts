@@ -1,5 +1,6 @@
 import type { StartedRabbitMQContainer } from '@testcontainers/rabbitmq';
 import amqplib from 'amqplib';
+import { sql } from 'drizzle-orm';
 import { DemoService } from '../../src/demo/demo.service.js';
 import { DEMO_TOURNAMENT_NAME } from '../../src/game/demo-tournament.js';
 import { GameScheduler } from '../../src/game/game.scheduler.js';
@@ -9,6 +10,7 @@ import type { Candle } from '../../src/game/price-tape.js';
 import { BetLimitError, PriceUnavailableError, RoundClosedError, RoundsService } from '../../src/game/rounds.service.js';
 import { RabbitService } from '../../src/rabbit/rabbit.service.js';
 import { BETS_EXCHANGE } from '../../src/rabbit/topology.js';
+import { book, InsufficientFundsError, TopUpNotNeededError } from '../../src/game/wallet.js';
 import { TournamentsService } from '../../src/tournaments/tournaments.service.js';
 import { insertTournament, startPostgres, startRabbit, testConfig, type PgEnv } from './env.js';
 
@@ -73,7 +75,7 @@ afterAll(async () => {
 });
 
 beforeEach(async () => {
-  await env.pool.query('TRUNCATE game.bets, game.rounds, tournaments CASCADE');
+  await env.pool.query('TRUNCATE game.wallet_ops, game.wallets, game.bets, game.rounds, tournaments CASCADE');
   captured.length = 0;
   feed.price = null;
   feed.fresh = true;
@@ -127,6 +129,17 @@ async function playRound(id: number, lockPrice: string, closePrice: string): Pro
   await sleep(1_600);
   feed.price = closePrice;
   await rounds.tick();
+}
+
+/** Balance and the sum of the ledger, which must always agree. */
+async function wallet(playerId: string): Promise<{ balance: string; ledger: string; kinds: string[] }> {
+  const { rows } = await env.pool.query<{ balance: string; ledger: string; kinds: string[] }>(
+    `SELECT w.balance::text, (SELECT sum(amount)::text FROM game.wallet_ops o WHERE o.player_id = w.player_id) AS ledger,
+            (SELECT array_agg(kind ORDER BY id) FROM game.wallet_ops o WHERE o.player_id = w.player_id) AS kinds
+     FROM game.wallets w WHERE w.player_id = $1`,
+    [playerId],
+  );
+  return rows[0]!;
 }
 
 describe('game', () => {
@@ -279,6 +292,53 @@ describe('game', () => {
     expect(await outbox.publishPending()).toBe(0);
     await sleep(300);
     expect(captured).toHaveLength(1);
+  });
+
+  it('debits stakes under the wallet lock and refuses what the balance cannot cover', async () => {
+    await insertRound(801, -1, 20, 50);
+    const outcomes = await Promise.allSettled(Array.from({ length: 5 }, () => rounds.placeBet('bob', 'up', '300.00')));
+    expect(outcomes.filter((o) => o.status === 'fulfilled')).toHaveLength(3);
+    for (const o of outcomes.filter((o) => o.status === 'rejected')) expect(o.reason).toBeInstanceOf(InsufficientFundsError);
+    expect(await wallet('bob')).toMatchObject({ balance: '100.00', ledger: '100.00' });
+
+    await rounds.placeBet('alice', 'up', '999.50');
+    await expect(rounds.placeBet('alice', 'up', '1.00')).rejects.toBeInstanceOf(InsufficientFundsError);
+    await expect(demo.topUp({ playerId: 'bob', name: 'bob' })).rejects.toBeInstanceOf(TopUpNotNeededError);
+    expect(await demo.topUp({ playerId: 'alice', name: 'alice' })).toBe('1000.00');
+    expect(await wallet('alice')).toEqual({ balance: '1000.00', ledger: '1000.00', kinds: ['grant', 'stake', 'topup'] });
+  });
+
+  it('credits payouts, voids a rolled-back bet and never books an entry twice', async () => {
+    await insertRound(811, -1, 1, 2.6);
+    await rounds.placeBet('alice', 'up', '10.00', 811);
+    await rounds.placeBet('carol', 'down', '30.00', 811);
+    await sleep(1_100);
+    await playRound(811, '100', '101');
+    expect((await round(811)).status).toBe('resolved');
+    // Pool 40, fee 2.00: alice takes the whole 38.00 prize.
+    expect(await wallet('alice')).toMatchObject({ balance: '1028.00', ledger: '1028.00' });
+    expect(await wallet('carol')).toMatchObject({ balance: '970.00', ledger: '970.00' });
+
+    await env.db.transaction((tx) =>
+      book(tx, sql`SELECT player_id, 'payout'::text, win_amount, bet_id FROM game.bets WHERE round_id = 811 AND win_amount > 0`),
+    );
+    expect((await wallet('alice')).balance).toBe('1028.00');
+
+    expect(await outbox.publishPending()).toBe(1);
+    await demo.rollbackLast({ playerId: 'alice', name: 'alice' });
+    await demo.rollbackLast({ playerId: 'carol', name: 'carol' });
+    expect(await wallet('alice')).toEqual({ balance: '1000.00', ledger: '1000.00', kinds: ['grant', 'stake', 'payout', 'void'] });
+    expect(await wallet('carol')).toEqual({ balance: '1000.00', ledger: '1000.00', kinds: ['grant', 'stake', 'void'] });
+  });
+
+  it('refunds the stake when the round is cancelled', async () => {
+    await insertRound(821, -1, 1, 2.6);
+    await rounds.placeBet('alice', 'up', '5.00', 821);
+    expect((await wallet('alice')).balance).toBe('995.00');
+    await sleep(1_100);
+    await playRound(821, '100', '101');
+    expect(await round(821)).toMatchObject({ status: 'cancelled', cancel_reason: 'one_sided' });
+    expect(await wallet('alice')).toEqual({ balance: '1000.00', ledger: '1000.00', kinds: ['grant', 'stake', 'refund'] });
   });
 
   it('keeps foreign tournaments untouched and manages only the demo one', async () => {

@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import Big from 'big.js';
 import { Inject, Injectable, Logger } from '@nestjs/common';
 import { sql, type SQL } from 'drizzle-orm';
 import { isoUtc } from '../common/time.js';
@@ -7,6 +8,7 @@ import { DB, type Db, type Tx } from '../db/db.module.js';
 import { botBets } from './bots.js';
 import { resolveRound, type CancelReason, type Side } from './payout.js';
 import { PRICE_FEED, type PriceFeed } from './price-feed.js';
+import { book, ensureWallets, InsufficientFundsError, lockWallet } from './wallet.js';
 
 export const TICK_LOCK_KEY = 7_340_101;
 export const MAX_BETS_PER_ROUND = 5;
@@ -46,10 +48,13 @@ export class RoundsService {
    * Bets go to the latest started round. The round is chosen first, its row is locked, and only then is it checked
    * as a separate statement (a fresh snapshot), so a bet that waited for the lock cannot slip in after locks_at.
    * Without a fresh price the round may get cancelled, so bets pause.
+   * The wallet is locked before the round: the tick locks rounds first and then the winners' wallets, so the reverse
+   * order here would let a bet and a payout wait on each other.
    */
   async placeBet(playerId: string, side: Side, stake: string, expectedRoundId?: number): Promise<PlacedBet> {
     if (!this.prices.quote()?.fresh) throw new PriceUnavailableError();
     return this.db.transaction(async (tx) => {
+      const balance = await lockWallet(tx, playerId);
       const { rows: latest } = await tx.execute<{ id: string }>(
         sql`SELECT id FROM game.rounds WHERE opens_at <= clock_timestamp() ORDER BY opens_at DESC LIMIT 1`,
       );
@@ -63,12 +68,14 @@ export class RoundsService {
         FROM game.rounds r WHERE r.id = ${roundId}`);
       if (!state[0]?.accepting) throw new RoundClosedError();
       if (Number(state[0].own_bets) >= MAX_BETS_PER_ROUND) throw new BetLimitError();
+      if (Big(balance).lt(stake)) throw new InsufficientFundsError(balance);
 
       const betId = `g${roundId}-${randomUUID()}`;
       const { rows: inserted } = await tx.execute<{ created_at: string }>(sql`
         INSERT INTO game.bets (bet_id, round_id, player_id, side, stake)
         VALUES (${betId}, ${roundId}, ${playerId}, ${side}, ${stake})
         RETURNING ${isoUtc(sql`created_at`)} AS created_at`);
+      await book(tx, sql`VALUES (${playerId}::text, 'stake', -${stake}::numeric, ${betId}::text)`);
       return { betId, roundId: Number(roundId), side, stake, createdAt: inserted[0]!.created_at };
     });
   }
@@ -156,6 +163,7 @@ export class RoundsService {
       UPDATE game.bets b SET win_amount = v.win
       FROM (VALUES ${values}) AS v(bet_id, win)
       WHERE b.bet_id = v.bet_id AND b.round_id = ${roundId}`);
+    await this.settleWallets(tx, roundId, 'payout', sql`win_amount`);
     await tx.execute(sql`
       UPDATE game.rounds SET status = 'resolved', close_price = ${price}, winning_side = ${outcome.winningSide}
       WHERE id = ${roundId}`);
@@ -165,6 +173,14 @@ export class RoundsService {
   private async cancel(tx: Tx, roundId: string, reason: CancelReason, closePrice: string | null = null): Promise<void> {
     await tx.execute(sql`
       UPDATE game.rounds SET status = 'cancelled', cancel_reason = ${reason}, close_price = ${closePrice} WHERE id = ${roundId}`);
+    await this.settleWallets(tx, roundId, 'refund', sql`stake`);
     this.logger.log(`Round ${roundId} cancelled: ${reason}`);
+  }
+
+  /** Credits the players' bets of a finished round: the payout of a resolved round, the stake of a cancelled one. */
+  private async settleWallets(tx: Tx, roundId: string, kind: 'payout' | 'refund', amount: SQL): Promise<void> {
+    const own = sql`round_id = ${roundId} AND NOT is_bot`;
+    await ensureWallets(tx, sql`SELECT DISTINCT player_id FROM game.bets WHERE ${own}`);
+    await book(tx, sql`SELECT player_id, ${kind}::text, ${amount}, bet_id FROM game.bets WHERE ${own} AND ${amount} > 0`);
   }
 }

@@ -3,6 +3,7 @@ const BOARD_EVERY_MS = 3000;
 const TOAST_MS = 3800;
 const RESULT_MS = 12000;
 const AMOUNTS = [1, 5, 10, 25, 50, 100];
+const MIN_STAKE = AMOUNTS[0];
 const CANDLE_MS = 10000;
 const CHART_SPAN_MS = 3 * 60000;
 const PRICE_STALE_MS = 6000;
@@ -24,7 +25,7 @@ const el = {
   result: $('result'), resultIcon: $('resultIcon'), resultTitle: $('resultTitle'), resultSub: $('resultSub'),
   poolBar: $('poolBar'), poolUp: $('poolUp'), poolDown: $('poolDown'),
   poolUpAmt: $('poolUpAmt'), poolDownAmt: $('poolDownAmt'), oddsUp: $('oddsUp'), oddsDown: $('oddsDown'),
-  chips: $('chips'), btnUp: $('btnUp'), btnDown: $('btnDown'), btnRollback: $('btnRollback'), betRule: $('betRule'), btnBurst: $('btnBurst'),
+  chips: $('chips'), btnUp: $('btnUp'), btnDown: $('btnDown'), btnRollback: $('btnRollback'), betRule: $('betRule'), balance: $('balance'), btnTopUp: $('btnTopUp'), btnBurst: $('btnBurst'),
   tNamePlaces: $('tNamePlaces'), myRankBig: $('myRankBig'), myPointsBig: $('myPointsBig'),
   lb: $('lb'), lbEmpty: $('lbEmpty'), bets: $('bets'), betsEmpty: $('betsEmpty'),
   tabs: document.querySelectorAll('.tab'), tabRank: $('tabRank'), toast: $('toast'), positions: $('positions'),
@@ -545,12 +546,25 @@ function renderPool() {
   setText(el.oddsDown, odds(o && o.odds.down));
 }
 
+function balanceValue() {
+  return model.state ? Number(model.state.balance) : 0;
+}
+
+function renderBalance() {
+  const b = balanceValue();
+  setText(el.balance, model.state ? (b < 0 ? '−' + usd(-b) : usd(b)) : '—');
+  setClass(el.balance, 'negative', b < 0);
+  el.btnTopUp.hidden = !model.state || b >= MIN_STAKE;
+  el.chips.querySelectorAll('.chip').forEach((c) => { c.disabled = Number(c.dataset.amount) > b; });
+}
+
 function renderControls() {
-  const canBet = bettingOpen() && priceFresh() && !model.busy;
+  const canBet = bettingOpen() && priceFresh() && !model.busy && model.amount <= balanceValue();
   el.btnUp.disabled = !canBet;
   el.btnDown.disabled = !canBet;
   el.btnRollback.disabled = model.busy;
   el.btnBurst.disabled = model.busy;
+  el.btnTopUp.disabled = model.busy;
 }
 
 function buildChips() {
@@ -788,6 +802,15 @@ function placeBet(side) {
   });
 }
 
+function topUp() {
+  haptic('impact', 'light');
+  return act(async () => {
+    await api('/demo/topup', { method: 'POST' });
+    haptic('notify', 'success');
+    await pollState();
+  });
+}
+
 function rollbackLast() {
   haptic('impact', 'light');
   return act(async () => {
@@ -959,6 +982,7 @@ function pollState() {
       trackPositions(s);
       renderPrice();
       renderPool();
+      renderBalance();
       renderStage();
       if (s.myBets.some((b) => b.status === 'pending')) beforeResult = snapshot();
       syncList(el.bets, s.myBets, (b) => b.betId, betRows, createBetRow, updateBetRow, false);
@@ -1005,6 +1029,7 @@ function start() {
   el.btnUp.addEventListener('click', () => placeBet('up'));
   el.btnDown.addEventListener('click', () => placeBet('down'));
   el.btnRollback.addEventListener('click', rollbackLast);
+  el.btnTopUp.addEventListener('click', topUp);
   el.btnBurst.addEventListener('click', burst);
   el.meChip.addEventListener('click', () => setTab('places'));
   el.tabs.forEach((t) => t.addEventListener('click', () => { haptic('impact', 'light'); setTab(t.dataset.tab); }));

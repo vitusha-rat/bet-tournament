@@ -15,6 +15,7 @@ import {
 import Big from 'big.js';
 import { z } from 'zod';
 import { BetLimitError, MAX_BETS_PER_ROUND, PriceUnavailableError, RoundClosedError } from '../game/rounds.service.js';
+import { InsufficientFundsError, TopUpNotNeededError } from '../game/wallet.js';
 import { DemoAuthGuard, Player, type DemoPlayer } from './demo-auth.guard.js';
 import { DemoService, type BurstResult, type DemoState, type MyBet } from './demo.service.js';
 
@@ -55,6 +56,9 @@ export class DemoController {
       if (error instanceof PriceUnavailableError) {
         throw new ServiceUnavailableException({ message: 'Цена BTC сейчас недоступна, приём ставок на паузе' });
       }
+      if (error instanceof InsufficientFundsError) {
+        throw new ConflictException({ message: `Не хватает денег: на балансе $${error.balance}` });
+      }
       if (error instanceof BetLimitError) {
         throw new HttpException({ message: `Не больше ${MAX_BETS_PER_ROUND} ставок за раунд` }, HttpStatus.TOO_MANY_REQUESTS);
       }
@@ -68,6 +72,17 @@ export class DemoController {
     const rolledBack = await this.demo.rollbackLast(player);
     if (!rolledBack) throw new NotFoundException({ message: 'Пока нечего откатывать: нет рассчитанных ставок' });
     return rolledBack;
+  }
+
+  @Post('topup')
+  @HttpCode(200)
+  async topUp(@Player() player: DemoPlayer): Promise<{ balance: string }> {
+    try {
+      return { balance: await this.demo.topUp(player) };
+    } catch (error) {
+      if (error instanceof TopUpNotNeededError) throw new ConflictException({ message: 'Пополнить можно, когда на балансе меньше $1' });
+      throw error;
+    }
   }
 
   @Post('burst')

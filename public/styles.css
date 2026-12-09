@@ -173,6 +173,16 @@ svg { fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; 
 .pool-legend small { color: var(--hint); font-size: 12px; }
 .up-text b { color: var(--up); } .down-text b { color: var(--down); }
 
+.wallet { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-height: 28px; font-size: 14px; }
+.wallet b { font-variant-numeric: tabular-nums; }
+.wallet b.negative { color: var(--down); }
+.wallet small { font-size: 12px; color: var(--hint); }
+.topup {
+  height: 28px; padding: 0 12px; border: 0; border-radius: 999px; font-size: 13px; font-weight: 600;
+  background: var(--accent); color: var(--accent-text); transition: transform 140ms var(--ease);
+}
+.topup:active:not(:disabled) { transform: scale(0.97); }
+.chip:disabled { opacity: 0.4; }
 .chips { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 6px; }
 .chip {
   height: 36px; border: 0; border-radius: 10px; font-weight: 600; font-size: 15px;

@@ -9,6 +9,7 @@ import { isoUtc } from '../common/time.js';
 import { PRICE_FEED, type PriceFeed, type PriceQuote } from '../game/price-feed.js';
 import type { Candle } from '../game/price-tape.js';
 import { RoundsService } from '../game/rounds.service.js';
+import { book, lockWallet, START_BALANCE, topUp } from '../game/wallet.js';
 import { RabbitService } from '../rabbit/rabbit.service.js';
 import { TournamentsService } from '../tournaments/tournaments.service.js';
 import { planBurst } from './burst.js';
@@ -48,6 +49,8 @@ export interface DemoState {
     closePrice: string | null;
     cancelReason: CancelReason | null;
   } | null;
+  /** Demo money of the player; the starting balance until the first bet creates the wallet. */
+  balance: string;
   myBets: MyBet[];
   tournament: { id: string; name: string; startsAt: string; endsAt: string } | null;
 }
@@ -102,10 +105,11 @@ export class DemoService {
   ) {}
 
   async state(player: DemoPlayer): Promise<DemoState> {
-    const [rounds, myBets, tournament] = await Promise.all([
+    const [rounds, myBets, tournament, balance] = await Promise.all([
       this.recentRounds(),
       this.myBets(player.playerId),
       this.runningTournament(),
+      this.balance(player.playerId),
     ]);
     const open = rounds.find((r) => r.status === 'open' && r.accepting);
     const live = rounds.find((r) => r.status === 'locked');
@@ -145,6 +149,7 @@ export class DemoService {
             cancelReason: last.cancel_reason,
           }
         : null,
+      balance,
       myBets,
       tournament,
     };
@@ -158,12 +163,13 @@ export class DemoService {
   /**
    * Marks the player's latest game bet that already went out as bet.settled for rollback; the outbox publishes it.
    * `hadPoints` tells the client whether there are points to take back: the net win in USD reached one whole point.
+   * The bet is voided in the wallet too: the stake comes back and the payout is taken, so the balance may go below zero.
    */
   rollbackLast(player: DemoPlayer): Promise<{ betId: string; hadPoints: boolean } | null> {
     const usdRate = this.config.RATES_TO_USD.get('USD') ?? '1';
     return this.db.transaction(async (tx) => {
-      const { rows } = await tx.execute<{ bet_id: string; had_points: boolean }>(sql`
-        SELECT b.bet_id, coalesce((b.win_amount - b.stake) * ${usdRate}::numeric >= 1, false) AS had_points
+      const { rows } = await tx.execute<{ bet_id: string; void_amount: string; had_points: boolean }>(sql`
+        SELECT b.bet_id, (b.stake - coalesce(b.win_amount, 0))::text AS void_amount, coalesce((b.win_amount - b.stake) * ${usdRate}::numeric >= 1, false) AS had_points
         FROM game.bets b JOIN game.rounds r ON r.id = b.round_id
         WHERE b.player_id = ${player.playerId} AND b.rolled_back_at IS NULL
           AND r.status = 'resolved' AND r.published_at IS NOT NULL
@@ -172,8 +178,14 @@ export class DemoService {
       const bet = rows[0];
       if (!bet) return null;
       await tx.execute(sql`UPDATE game.bets SET rolled_back_at = clock_timestamp() WHERE bet_id = ${bet.bet_id}`);
+      await lockWallet(tx, player.playerId);
+      await book(tx, sql`VALUES (${player.playerId}::text, 'void', ${bet.void_amount}::numeric, ${bet.bet_id}::text)`);
       return { betId: bet.bet_id, hadPoints: bet.had_points };
     });
+  }
+
+  topUp(player: DemoPlayer): Promise<string> {
+    return this.db.transaction((tx) => topUp(tx, player.playerId));
   }
 
   async burst(player: DemoPlayer): Promise<BurstResult> {
@@ -196,6 +208,11 @@ export class DemoService {
     if (sidePool.eq(0)) return null;
     const total = new Big(round.pool_up).plus(round.pool_down);
     return total.times(new Big(1).minus(this.config.GAME_FEE)).div(sidePool).round(2, Big.roundDown).toFixed(2);
+  }
+
+  private async balance(playerId: string): Promise<string> {
+    const { rows } = await this.db.execute<{ balance: string }>(sql`SELECT balance::text FROM game.wallets WHERE player_id = ${playerId}`);
+    return money(rows[0]?.balance ?? START_BALANCE)!;
   }
 
   private async recentRounds(): Promise<RoundRow[]> {
