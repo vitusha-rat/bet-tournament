@@ -9,11 +9,12 @@ import {
   HttpStatus,
   NotFoundException,
   Post,
+  ServiceUnavailableException,
   UseGuards,
 } from '@nestjs/common';
 import Big from 'big.js';
 import { z } from 'zod';
-import { BetLimitError, MAX_BETS_PER_ROUND, RoundClosedError } from '../game/rounds.service.js';
+import { BetLimitError, MAX_BETS_PER_ROUND, PriceUnavailableError, RoundClosedError } from '../game/rounds.service.js';
 import { DemoAuthGuard, Player, type DemoPlayer } from './demo-auth.guard.js';
 import { DemoService, type BurstResult, type DemoState, type MyBet } from './demo.service.js';
 
@@ -51,6 +52,9 @@ export class DemoController {
       return await this.demo.placeBet(player, parsed.data.side, parsed.data.amount, parsed.data.roundId);
     } catch (error) {
       if (error instanceof RoundClosedError) throw new ConflictException({ message: 'Приём ставок на этот раунд закрыт' });
+      if (error instanceof PriceUnavailableError) {
+        throw new ServiceUnavailableException({ message: 'Цена BTC сейчас недоступна, приём ставок на паузе' });
+      }
       if (error instanceof BetLimitError) {
         throw new HttpException({ message: `Не больше ${MAX_BETS_PER_ROUND} ставок за раунд` }, HttpStatus.TOO_MANY_REQUESTS);
       }

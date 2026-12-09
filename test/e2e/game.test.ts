@@ -4,18 +4,28 @@ import { DemoService } from '../../src/demo/demo.service.js';
 import { DEMO_TOURNAMENT_NAME } from '../../src/game/demo-tournament.js';
 import { GameScheduler } from '../../src/game/game.scheduler.js';
 import { OutboxService } from '../../src/game/outbox.service.js';
-import type { PriceFeed } from '../../src/game/price-feed.js';
-import { PriceHistory } from '../../src/demo/price-history.js';
-import { BetLimitError, RoundClosedError, RoundsService } from '../../src/game/rounds.service.js';
+import type { PriceFeed, PriceQuote } from '../../src/game/price-feed.js';
+import type { Candle } from '../../src/game/price-tape.js';
+import { BetLimitError, PriceUnavailableError, RoundClosedError, RoundsService } from '../../src/game/rounds.service.js';
 import { RabbitService } from '../../src/rabbit/rabbit.service.js';
 import { BETS_EXCHANGE } from '../../src/rabbit/topology.js';
 import { TournamentsService } from '../../src/tournaments/tournaments.service.js';
 import { insertTournament, startPostgres, startRabbit, testConfig, type PgEnv } from './env.js';
 
+/** Answers every moment with `price`; `asked` records the moments the oracle was asked about. */
 class FakeFeed implements PriceFeed {
   price: string | null = null;
-  current(): Promise<string> {
-    return this.price === null ? Promise.reject(new Error('no price')) : Promise.resolve(this.price);
+  fresh = true;
+  readonly asked: number[] = [];
+  priceAt(at: number): string | null {
+    this.asked.push(at);
+    return this.price;
+  }
+  quote(): PriceQuote | null {
+    return { value: this.price ?? '1', at: new Date().toISOString(), fresh: this.fresh };
+  }
+  candles(): Candle[] {
+    return [];
   }
 }
 
@@ -43,7 +53,7 @@ beforeAll(async () => {
   rounds = new RoundsService(env.db, config, feed);
   outbox = new OutboxService(env.db, rabbit);
   const tournaments = new TournamentsService(env.db);
-  demo = new DemoService(env.db, config, new PriceHistory(feed), rounds, rabbit, tournaments);
+  demo = new DemoService(env.db, config, feed, rounds, rabbit, tournaments);
   scheduler = new GameScheduler(rounds, outbox, tournaments);
 
   connection = await amqplib.connect(broker.getAmqpUrl());
@@ -66,6 +76,8 @@ beforeEach(async () => {
   await env.pool.query('TRUNCATE game.bets, game.rounds, tournaments CASCADE');
   captured.length = 0;
   feed.price = null;
+  feed.fresh = true;
+  feed.asked.length = 0;
 });
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -126,6 +138,25 @@ describe('game', () => {
     const bet = await rounds.placeBet('alice', 'down', '10.00');
     expect(bet.betId).toMatch(/^g102-[0-9a-f-]{36}$/);
     expect(bet.roundId).toBe(102);
+  });
+
+  it('pauses bets while the price is stale', async () => {
+    await insertRound(121, -1, 20, 50);
+    feed.fresh = false;
+    await expect(rounds.placeBet('alice', 'up', '10.00')).rejects.toBeInstanceOf(PriceUnavailableError);
+    feed.fresh = true;
+    expect((await rounds.placeBet('alice', 'up', '10.00')).roundId).toBe(121);
+  });
+
+  it('asks the oracle for the price at locks_at, not at the tick', async () => {
+    await insertRound(131, -30, -3, 30);
+    feed.price = '100';
+    await rounds.tick();
+    const { rows } = await env.pool.query<{ ms: number }>(
+      'SELECT (extract(epoch FROM locks_at) * 1000)::float8 AS ms FROM game.rounds WHERE id = 131',
+    );
+    expect(feed.asked).toContain(rows[0]!.ms);
+    expect((await round(131)).status).toBe('locked');
   });
 
   it('rejects a bet once the round is locked even before locks_at passes by the clock', async () => {

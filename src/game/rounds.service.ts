@@ -12,9 +12,9 @@ export const TICK_LOCK_KEY = 7_340_101;
 export const PRICE_GRACE_SECONDS = 15;
 export const MAX_BETS_PER_ROUND = 5;
 
-
 export class RoundClosedError extends Error {}
 export class BetLimitError extends Error {}
+export class PriceUnavailableError extends Error {}
 
 export interface PlacedBet {
   betId: string;
@@ -28,8 +28,9 @@ interface DueRound extends Record<string, unknown> {
   id: string;
   status: 'open' | 'locked';
   lock_price: string | null;
-  lock_expired: boolean;
-  close_expired: boolean;
+  /** locks_at for an open round, closes_at for a locked one, epoch ms. */
+  at_ms: number;
+  expired: boolean;
 }
 
 /** Round lifecycle: open (bets) -> locked (lock price fixed) -> resolved | cancelled. */
@@ -46,8 +47,10 @@ export class RoundsService {
   /**
    * Bets go to the latest started round. The round is chosen first, its row is locked, and only then is it checked
    * as a separate statement (a fresh snapshot), so a bet that waited for the lock cannot slip in after locks_at.
+   * Without a fresh price the round may get cancelled, so bets pause.
    */
-  placeBet(playerId: string, side: Side, stake: string, expectedRoundId?: number): Promise<PlacedBet> {
+  async placeBet(playerId: string, side: Side, stake: string, expectedRoundId?: number): Promise<PlacedBet> {
+    if (!this.prices.quote()?.fresh) throw new PriceUnavailableError();
     return this.db.transaction(async (tx) => {
       const { rows: latest } = await tx.execute<{ id: string }>(
         sql`SELECT id FROM game.rounds WHERE opens_at <= clock_timestamp() ORDER BY opens_at DESC LIMIT 1`,
@@ -72,37 +75,18 @@ export class RoundsService {
     });
   }
 
-  /**
-   * One scheduler step. The price is fetched before the transaction (only if some round is due within the grace
-   * period), so the advisory lock and row locks are never held across the network call.
-   */
+  /** One scheduler step: open the current round, then fix the lock or close price of every due round. */
   async tick(): Promise<void> {
-    const { rows: due } = await this.db.execute<{ id: string; in_grace: boolean }>(this.dueRoundsQuery());
-    let price: string | null = null;
-    if (due.some((r) => r.in_grace)) {
-      price = await this.prices.current().catch((error: Error) => {
-        this.logger.warn(error.message);
-        return null;
-      });
-    }
-
     await this.db.transaction(async (tx) => {
       const { rows } = await tx.execute<{ locked: boolean }>(sql`SELECT pg_try_advisory_xact_lock(${TICK_LOCK_KEY}) AS locked`);
       if (!rows[0]!.locked) return;
       await this.openCurrentRound(tx);
-      for (const { id } of due) await this.advance(tx, id, price);
+      const { rows: due } = await tx.execute<{ id: string }>(sql`
+        SELECT id FROM game.rounds
+        WHERE (status = 'open' AND locks_at <= clock_timestamp()) OR (status = 'locked' AND closes_at <= clock_timestamp())
+        ORDER BY id`);
+      for (const { id } of due) await this.advance(tx, id);
     });
-  }
-
-  private dueRoundsQuery(): SQL {
-    const grace = sql`make_interval(secs => ${PRICE_GRACE_SECONDS})`;
-    return sql`
-      SELECT id,
-             CASE WHEN status = 'open' THEN clock_timestamp() <= locks_at + ${grace}
-                  ELSE clock_timestamp() <= closes_at + ${grace} END AS in_grace
-      FROM game.rounds
-      WHERE (status = 'open' AND locks_at <= clock_timestamp()) OR (status = 'locked' AND closes_at <= clock_timestamp())
-      ORDER BY id`;
   }
 
   private async openCurrentRound(tx: Tx): Promise<void> {
@@ -126,30 +110,36 @@ export class RoundsService {
     this.logger.log(`Round ${roundId} opened`);
   }
 
-  /** At most one transition per round per tick; the row lock is the same one placeBet takes. */
-  private async advance(tx: Tx, roundId: string, price: string | null): Promise<void> {
-    const grace = sql`make_interval(secs => ${PRICE_GRACE_SECONDS})`;
+  /**
+   * At most one transition per round per tick; the row lock is the same one placeBet takes. The price is the one at
+   * locks_at or closes_at, not at the moment of the tick; if the feed had none, the round waits PRICE_GRACE_SECONDS and is cancelled.
+   */
+  private async advance(tx: Tx, roundId: string): Promise<void> {
     const { rows } = await tx.execute<DueRound>(sql`
-      SELECT id, status, lock_price,
-             clock_timestamp() > locks_at + ${grace} AS lock_expired,
-             clock_timestamp() > closes_at + ${grace} AS close_expired
-      FROM game.rounds
-      WHERE id = ${roundId}
-        AND ((status = 'open' AND locks_at <= clock_timestamp()) OR (status = 'locked' AND closes_at <= clock_timestamp()))
-      FOR UPDATE`);
+      WITH r AS (
+        SELECT id, status, lock_price, CASE WHEN status = 'open' THEN locks_at ELSE closes_at END AS due_at
+        FROM game.rounds
+        WHERE id = ${roundId}
+          AND ((status = 'open' AND locks_at <= clock_timestamp()) OR (status = 'locked' AND closes_at <= clock_timestamp()))
+        FOR UPDATE
+      )
+      SELECT id, status, lock_price, (extract(epoch FROM due_at) * 1000)::float8 AS at_ms,
+             clock_timestamp() > due_at + make_interval(secs => ${PRICE_GRACE_SECONDS}) AS expired
+      FROM r`);
     const round = rows[0];
     if (!round) return;
+    const price = this.prices.priceAt(round.at_ms);
+    if (price === null) {
+      if (round.expired) await this.cancel(tx, roundId, 'price_unavailable');
+      return;
+    }
 
     if (round.status === 'open') {
-      if (round.lock_expired) return this.cancel(tx, roundId, 'price_unavailable');
-      if (price === null) return;
       await tx.execute(sql`UPDATE game.rounds SET status = 'locked', lock_price = ${price} WHERE id = ${roundId}`);
       this.logger.log(`Round ${roundId} locked at ${price}`);
       return;
     }
 
-    if (round.close_expired) return this.cancel(tx, roundId, 'price_unavailable');
-    if (price === null) return;
     const { rows: bets } = await tx.execute<{ bet_id: string; side: Side; stake: string }>(
       sql`SELECT bet_id, side, stake FROM game.bets WHERE round_id = ${roundId} ORDER BY bet_id`,
     );

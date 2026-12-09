@@ -5,6 +5,8 @@ const RESULT_MS = 12000;
 const AMOUNTS = [1, 5, 10, 25, 50, 100];
 const CANDLE_MS = 10000;
 const CHART_SPAN_MS = 3 * 60000;
+const PRICE_STALE_MS = 6000;
+const MAX_POSITIONS = 4;
 
 // telegram-web-app.js also defines WebApp in a plain browser; it counts only when Telegram passed initData.
 const webApp = window.Telegram && window.Telegram.WebApp ? window.Telegram.WebApp : null;
@@ -24,10 +26,10 @@ const el = {
   chips: $('chips'), btnUp: $('btnUp'), btnDown: $('btnDown'), btnRollback: $('btnRollback'), btnBurst: $('btnBurst'),
   tNamePlaces: $('tNamePlaces'), myRankBig: $('myRankBig'), myPointsBig: $('myPointsBig'),
   lb: $('lb'), lbEmpty: $('lbEmpty'), bets: $('bets'), betsEmpty: $('betsEmpty'),
-  tabs: document.querySelectorAll('.tab'), tabRank: $('tabRank'), toast: $('toast'),
+  tabs: document.querySelectorAll('.tab'), tabRank: $('tabRank'), toast: $('toast'), positions: $('positions'),
 };
 
-const model = { state: null, board: null, clockOffset: 0, amount: 10, busy: false, tab: 'game' };
+const model = { state: null, board: null, quote: null, quoteSeenAt: 0, clockOffset: 0, amount: 10, busy: false, tab: 'game' };
 
 const nf = new Intl.NumberFormat('ru-RU');
 const money = (v) => {
@@ -134,7 +136,11 @@ const chart = (() => {
   const ctx = canvas.getContext('2d');
   const colors = {};
   let candles = [];
+  let tick = null;
   let lock = null;
+  let finishAt = null;
+  let mySide = null;
+  let span = null;
   let shownClose = null;
   let yLo = null;
   let yHi = null;
@@ -155,10 +161,36 @@ const chart = (() => {
     canvas.height = Math.round(h * dpr);
   }
 
-  function setData(next, lockPrice) {
+  /** `round`: the locked round (lock price and close time) and the side of my bets in it, if any. */
+  function setData(next, round) {
     candles = next.map((c) => ({ t: Date.parse(c.at), o: +c.open, h: +c.high, l: +c.low, c: +c.close }));
-    lock = lockPrice ? Number(lockPrice) : null;
+    lock = round ? Number(round.lockPrice) : null;
+    finishAt = round ? Date.parse(round.closesAt) : null;
+    mySide = round ? round.mySide : null;
+    applyTick();
     if (shownClose === null && candles.length) shownClose = candles[candles.length - 1].c;
+  }
+
+  /** A streamed trade moves the forming candle between state polls. */
+  function setLive(price, at) {
+    tick = { price, at };
+    applyTick();
+    if (shownClose === null) shownClose = price;
+  }
+
+  function applyTick() {
+    if (!tick) return;
+    const t = Math.floor(tick.at / CANDLE_MS) * CANDLE_MS;
+    const last = candles[candles.length - 1];
+    if (last && t < last.t) return;
+    if (last && t === last.t) {
+      last.c = tick.price;
+      last.h = Math.max(last.h, tick.price);
+      last.l = Math.min(last.l, tick.price);
+      return;
+    }
+    const open = last ? last.c : tick.price;
+    candles.push({ t, o: open, h: Math.max(open, tick.price), l: Math.min(open, tick.price), c: tick.price });
   }
 
   // The plot fills the free room between the price block and the bet card.
@@ -178,7 +210,10 @@ const chart = (() => {
     const a = area();
     const tNow = now();
     const t0 = tNow - CHART_SPAN_MS;
-    const tEnd = tNow + CANDLE_MS * 1.5;
+    // The right edge reaches the finish of the locked round, so the price visibly runs toward it.
+    const want = Math.max(CANDLE_MS * 1.5, finishAt ? finishAt - tNow + 4000 : 0);
+    span = span === null ? want : span + (want - span) * 0.05;
+    const tEnd = tNow + span;
     const x = (t) => a.left + ((t - t0) / (tEnd - t0)) * (a.right - a.left);
     const visible = candles.filter((c) => c.t + CANDLE_MS >= t0);
     if (!visible.length) return;
@@ -196,6 +231,8 @@ const chart = (() => {
     const y = (v) => a.bottom - ((v - yLo) / (yHi - yLo)) * (a.bottom - a.top);
 
     grid(a, y);
+    if (lock !== null && mySide) winZone(a, y(lock));
+    if (finishAt !== null && finishAt > tNow) finishLine(a, x(finishAt), Math.ceil((finishAt - tNow) / 1000));
 
     const slot = ((a.right - a.left) * CANDLE_MS) / (tEnd - t0);
     const bodyW = Math.max(3, slot * 0.62);
@@ -223,7 +260,7 @@ const chart = (() => {
     }
     ctx.restore();
 
-    if (lock !== null) priceLine(a, y(lock), colors.accent, 'Фиксация ' + usd(lock));
+    if (lock !== null) priceLine(a, y(lock), colors.accent, 'Фиксация ' + usd(lock) + (mySide ? (mySide === 'up' ? ', ваша ставка ▲' : ', ваша ставка ▼') : ''));
     const upNow = lock === null ? shownClose >= last.o : shownClose >= lock;
     priceTag(a, y(shownClose), upNow ? colors.up : colors.down, usd(shownClose));
   }
@@ -245,6 +282,34 @@ const chart = (() => {
       ctx.fillStyle = colors.hint;
       ctx.fillText(nf.format(Math.round(v)), a.right + 8, yy);
     }
+  }
+
+  // My winning side of the lock line, lightly tinted.
+  function winZone(a, yy) {
+    ctx.save();
+    ctx.globalAlpha = 0.08;
+    ctx.fillStyle = mySide === 'up' ? colors.up : colors.down;
+    if (mySide === 'up') ctx.fillRect(a.left, a.top, a.right - a.left, Math.max(0, yy - a.top));
+    else ctx.fillRect(a.left, yy, a.right - a.left, Math.max(0, a.bottom - yy));
+    ctx.restore();
+  }
+
+  function finishLine(a, xx, seconds) {
+    if (xx > a.right) return;
+    ctx.save();
+    ctx.strokeStyle = colors.hint;
+    ctx.globalAlpha = 0.7;
+    ctx.setLineDash([3, 4]);
+    ctx.beginPath();
+    ctx.moveTo(xx, a.top);
+    ctx.lineTo(xx, a.bottom);
+    ctx.stroke();
+    ctx.restore();
+    ctx.font = '600 11px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
+    ctx.fillStyle = colors.hint;
+    ctx.textAlign = 'right';
+    ctx.textBaseline = 'top';
+    ctx.fillText('итог ' + fmtClock(seconds), xx - 4, a.top + 2);
   }
 
   function priceLine(a, yy, color, label) {
@@ -299,7 +364,7 @@ const chart = (() => {
   }
 
   new ResizeObserver(resize).observe(canvas);
-  return { setData, readColors, start: () => { resize(); requestAnimationFrame(frame); } };
+  return { setData, setLive, readColors, start: () => { resize(); requestAnimationFrame(frame); } };
 })();
 
 /* ---------- Telegram и тема ---------- */
@@ -369,8 +434,30 @@ function renderTournament() {
 
 let lastPrice = null;
 let priceFlash = 0;
+function setQuote(q) {
+  if (!q || !q.value) return;
+  if (model.quote && Date.parse(model.quote.at) > Date.parse(q.at)) return;
+  model.quote = q;
+  model.quoteSeenAt = Date.now();
+  chart.setLive(Number(q.value), Date.parse(q.at));
+  renderPrice();
+}
+
+const priceFresh = () => Boolean(model.quote && model.quote.fresh && Date.now() - model.quoteSeenAt < PRICE_STALE_MS);
+
+let priceSource = null;
+function streamPrice(on) {
+  if (!window.EventSource) return;
+  if (!on) { if (priceSource) priceSource.close(); priceSource = null; return; }
+  if (priceSource) return;
+  priceSource = new EventSource('/demo/price/stream');
+  priceSource.onmessage = (e) => {
+    try { setQuote(JSON.parse(e.data)); } catch { /* пропускаем битое сообщение */ }
+  };
+}
+
 function renderPrice() {
-  const p = model.state && model.state.price;
+  const p = model.quote;
   if (!p) { setText(el.price, '—'); return; }
   const v = Number(p.value);
   setText(el.price, usd(v));
@@ -393,7 +480,12 @@ function renderStage() {
   if (!s) return;
   const o = s.open;
   const left = o ? Math.ceil((Date.parse(o.locksAt) - now()) / 1000) : 0;
-  if (o && left > 0) {
+  if (o && left > 0 && !priceFresh()) {
+    setText(el.stageText, 'Нет цены BTC, ставки на паузе');
+    setText(el.stageTimer, '');
+    setClass(el.stage, 'closed', true);
+    setClass(el.stage, 'urgent', false);
+  } else if (o && left > 0) {
     setText(el.stageText, 'Приём ставок');
     setText(el.stageTimer, fmtClock(left));
     setClass(el.stage, 'closed', false);
@@ -406,6 +498,7 @@ function renderStage() {
   }
   renderControls();
   renderTournament();
+  renderPositions();
 }
 
 function renderPool() {
@@ -425,7 +518,7 @@ function renderPool() {
 }
 
 function renderControls() {
-  const canBet = bettingOpen() && !model.busy;
+  const canBet = bettingOpen() && priceFresh() && !model.busy;
   el.btnUp.disabled = !canBet;
   el.btnDown.disabled = !canBet;
   el.btnRollback.disabled = model.busy;
@@ -462,6 +555,12 @@ function hideResultLater() {
   resultTimer = setTimeout(() => { el.result.hidden = true; }, RESULT_MS);
 }
 
+function resultLine(text, gain) {
+  setText(el.resultSub, text);
+  el.resultSub.className = gain ? 'gain' : 'drop';
+  hideResultLater();
+}
+
 function showResult(kind, icon, title, sub) {
   el.result.className = 'result' + (kind ? ' ' + kind : '');
   setText(el.resultIcon, icon);
@@ -479,9 +578,9 @@ const snapshot = () => {
 // Points seen while a bet was still pending: the leaderboard may show the win before the bet status does.
 let beforeResult = null;
 
-/** After an event that should change points, the change against `base` goes into the result line. */
-function watchPoints(prefix, base = snapshot()) {
-  watch = { ...base, until: Date.now() + 15000, prefix };
+/** After an event that should change points, `show` gets the change against `base` once the leaderboard has it. */
+function watchPoints(show, base = snapshot()) {
+  watch = { ...base, until: Date.now() + 15000, show };
   settleWatch(model.board && model.board.me);
 }
 
@@ -492,29 +591,146 @@ function settleWatch(me) {
   if (diff === 0n) return;
   const abs = diff > 0n ? diff : -diff;
   const place = watch.rank === me.rank ? '' : watch.rank && me.rank ? `, место ${watch.rank} → ${me.rank}` : me.rank ? `, вы на ${me.rank} месте` : ', вы вне таблицы';
-  setText(el.resultSub, `${watch.prefix}${diff > 0n ? '+' : '−'}${nf.format(abs)} ${pointsWord(abs)}${place}`);
-  el.resultSub.className = diff > 0n ? 'gain' : 'drop';
-  hideResultLater();
+  const show = watch.show;
   watch = null;
+  const points = `${diff > 0n ? '+' : '−'}${nf.format(abs)} ${pointsWord(abs)}`;
+  show(points + place, diff > 0n, points);
 }
 
-const seenBets = new Map();
-function detectResolved(bets) {
-  const first = seenBets.size === 0;
+/* ---------- мои ставки в игре ---------- */
+
+const CANCEL_TEXT = {
+  price_unavailable: 'Не удалось получить цену BTC, ставка вернулась',
+  price_unchanged: 'Цена не изменилась, ставка вернулась',
+  one_sided: 'На другую сторону никто не поставил, ставка вернулась',
+};
+
+/** My bets of one round on one side, shown as one position. */
+function groupBets(bets) {
+  const groups = new Map();
   for (const b of bets) {
-    const before = seenBets.get(b.betId);
-    seenBets.set(b.betId, b.status);
-    if (first || before !== 'pending' || b.status === 'pending' || b.status === 'rolled_back') continue;
-    if (b.status === 'won') {
-      showResult('win', '▲', `Выигрыш ${money(b.winAmount)}`, 'Начисляем очки…');
-      watchPoints('', beforeResult || snapshot());
+    if (b.status === 'rolled_back') continue;
+    const key = `${b.roundId}:${b.side}`;
+    const g = groups.get(key) || { key, roundId: b.roundId, side: b.side, stake: 0, win: 0, status: b.status };
+    g.stake += Number(b.stake);
+    g.win += Number(b.winAmount || 0);
+    if (b.status === 'pending') g.status = 'pending';
+    groups.set(key, g);
+  }
+  return groups;
+}
+
+let groupStatus = null;
+const finished = new Map();
+function trackPositions(s) {
+  const groups = groupBets(s.myBets);
+  const first = groupStatus === null;
+  const before = groupStatus || new Map();
+  groupStatus = new Map([...groups].map(([key, g]) => [key, g.status]));
+  if (first) return;
+  for (const g of groups.values()) {
+    if (before.get(g.key) !== 'pending' || g.status === 'pending') continue;
+    const round = s.lastResolved && s.lastResolved.roundId === g.roundId ? s.lastResolved : null;
+    const entry = { ...g, until: Date.now() + RESULT_MS, lock: round && round.lockPrice, close: round && round.closePrice, reason: round && round.cancelReason, points: null };
+    finished.set(g.key, entry);
+    if (g.status === 'won') {
       haptic('notify', 'success');
-    } else if (b.status === 'lost') {
-      showResult('loss', '▼', `Ставка ${money(b.stake)} не сыграла`, 'Очки не меняются');
-    } else if (b.status === 'cancelled') {
-      showResult('', '↺', 'Раунд отменён', 'Ставка вернулась');
+      entry.points = 'начисляем очки';
+      watchPoints((text, gain, points) => { entry.points = points; renderPositions(); }, beforeResult || snapshot());
     }
   }
+}
+
+function mySideIn(roundId) {
+  if (!model.state || !roundId) return null;
+  const sides = new Set(model.state.myBets.filter((b) => b.roundId === roundId && b.status === 'pending').map((b) => b.side));
+  return sides.size === 1 ? [...sides][0] : null;
+}
+
+const signed = (v) => (v >= 0 ? '+' : '−') + usd(Math.abs(v));
+
+function describe(g) {
+  const s = model.state;
+  const arrow = g.side === 'up' ? '▲' : '▼';
+  const title = `${g.side === 'up' ? 'Вверх' : 'Вниз'} ${money(g.stake)}`;
+  const base = { arrow, title, kind: '', progress: null };
+  if (g.status === 'pending' && s.open && s.open.roundId === g.roundId) {
+    const left = Math.max(0, Math.ceil((Date.parse(s.open.locksAt) - now()) / 1000));
+    const odds = s.open.odds[g.side];
+    return { ...base, sub: left > 0 ? `Цена зафиксируется через ${fmtClock(left)}` : 'Фиксируем цену', value: odds ? '≈ ' + money(g.stake * odds) : '', caption: odds ? 'если угадаете' : '' };
+  }
+  if (g.status === 'pending' && s.live && s.live.roundId === g.roundId && model.quote) {
+    const lock = Number(s.live.lockPrice);
+    const delta = Number(model.quote.value) - lock;
+    const winning = g.side === 'up' ? delta > 0 : delta < 0;
+    const odds = s.live.odds[g.side];
+    const closes = Date.parse(s.live.closesAt);
+    const left = Math.max(0, Math.ceil((closes - now()) / 1000));
+    const total = closes - Date.parse(s.live.locksAt);
+    return {
+      ...base,
+      kind: winning ? 'win' : delta === 0 ? '' : 'lose',
+      sub: delta === 0 ? 'На уровне фиксации' : `${signed(delta)} от фиксации`,
+      value: winning && odds ? '≈ ' + money(g.stake * odds) : '$0',
+      caption: left > 0 ? `итог через ${fmtClock(left)}` : 'подводим итог',
+      progress: total > 0 ? Math.min(1, Math.max(0, 1 - (closes - now()) / total)) : null,
+    };
+  }
+  if (g.status === 'pending') return { ...base, sub: 'Ждём итог раунда', value: '', caption: '' };
+  const move = g.lock && g.close ? `${usd(Number(g.lock))} → ${usd(Number(g.close))}` : '';
+  if (g.status === 'won') {
+    return { ...base, kind: 'win', title: title + ' выиграла', sub: move, value: money(g.win), caption: g.points };
+  }
+  if (g.status === 'lost') {
+    return { ...base, kind: 'lose', title: title + ' не сыграла', sub: move, value: '$0', caption: 'без очков' };
+  }
+  return { ...base, arrow: '↺', title: title + ', раунд отменён', sub: CANCEL_TEXT[g.reason] || 'Ставка вернулась', value: money(g.stake), caption: 'вернули' };
+}
+
+const posRows = new Map();
+function createPosRow() {
+  const li = document.createElement('li');
+  li.className = 'pos';
+  const icon = document.createElement('span');
+  icon.className = 'pos-icon';
+  icon.setAttribute('aria-hidden', 'true');
+  const main = document.createElement('span');
+  main.className = 'pos-main';
+  const title = document.createElement('b');
+  const sub = document.createElement('small');
+  main.append(title, sub);
+  const right = document.createElement('span');
+  right.className = 'pos-right';
+  const value = document.createElement('b');
+  const caption = document.createElement('small');
+  right.append(value, caption);
+  const bar = document.createElement('i');
+  bar.className = 'pos-bar';
+  li.append(icon, main, right, bar);
+  return { el: li, icon, title, sub, value, caption, bar };
+}
+function updatePosRow(row, g) {
+  const d = describe(g);
+  row.el.className = 'pos ' + g.side + (d.kind ? ' ' + d.kind : '');
+  setText(row.icon, d.arrow);
+  setText(row.title, d.title);
+  setText(row.sub, d.sub);
+  setText(row.value, d.value);
+  setText(row.caption, d.caption);
+  row.bar.hidden = d.progress === null;
+  if (d.progress !== null) row.bar.style.transform = `scaleX(${d.progress})`;
+}
+
+function renderPositions() {
+  const s = model.state;
+  if (!s) return;
+  const t = Date.now();
+  for (const [key, entry] of finished) if (entry.until < t) finished.delete(key);
+  const active = [...groupBets(s.myBets).values()].filter((g) => g.status === 'pending' && !finished.has(g.key));
+  const items = [...finished.values(), ...active]
+    .sort((a, b) => a.roundId - b.roundId || b.side.localeCompare(a.side))
+    .slice(-MAX_POSITIONS);
+  syncList(el.positions, items, (g) => g.key, posRows, createPosRow, updatePosRow, false);
 }
 
 /* ---------- действия ---------- */
@@ -540,7 +756,6 @@ function placeBet(side) {
     const open = model.state && model.state.open;
     await api('/demo/bets', { method: 'POST', body: { side, amount: model.amount.toFixed(2), roundId: open ? open.roundId : undefined } });
     haptic('notify', 'success');
-    showResult('', side === 'up' ? '▲' : '▼', `Ставка ${money(model.amount)} ${side === 'up' ? 'вверх' : 'вниз'} принята`, 'Итог через минуту');
     await pollState();
   });
 }
@@ -551,7 +766,7 @@ function rollbackLast() {
     await api('/demo/rollback-last', { method: 'POST' });
     haptic('notify', 'success');
     showResult('loss', '↶', 'Последняя ставка откачена', 'Вычитаем очки…');
-    watchPoints('');
+    watchPoints(resultLine);
     await pollState();
     setTimeout(pollBoard, 800);
   });
@@ -565,7 +780,7 @@ function burst() {
     const counts = `${r.settled} ${plural(r.settled, 'ставка', 'ставки', 'ставок')}, ` +
       `${r.rollbacks} ${plural(r.rollbacks, 'откат', 'отката', 'откатов')}, дублей отброшено: ${r.duplicates}`;
     showResult('win', '⚡', `Залп: ${r.published} ${plural(r.published, 'событие', 'события', 'событий')} за ${r.tookMs} мс`, counts);
-    watchPoints(counts + ', ');
+    watchPoints((text, gain) => resultLine(counts + ', ' + text, gain));
     setTimeout(pollBoard, 700);
     setTimeout(pollBoard, 2000);
   });
@@ -703,11 +918,12 @@ function pollState() {
       const s = await api('/demo/state');
       model.clockOffset = Date.parse(s.serverTime) - Date.now();
       model.state = s;
-      chart.setData(s.candles || [], s.live ? s.live.lockPrice : null);
+      setQuote(s.price);
+      chart.setData(s.candles || [], s.live ? { lockPrice: s.live.lockPrice, closesAt: s.live.closesAt, mySide: mySideIn(s.live.roundId) } : null);
+      trackPositions(s);
       renderPrice();
       renderPool();
       renderStage();
-      detectResolved(s.myBets);
       if (s.myBets.some((b) => b.status === 'pending')) beforeResult = snapshot();
       syncList(el.bets, s.myBets, (b) => b.betId, betRows, createBetRow, updateBetRow, false);
       el.betsEmpty.hidden = s.myBets.length > 0;
@@ -759,8 +975,10 @@ function start() {
   if (tg && tg.BackButton) tg.BackButton.onClick(() => setTab('game'));
   setInterval(renderStage, 250);
   document.addEventListener('visibilitychange', () => {
+    streamPrice(!document.hidden);
     if (!document.hidden) pollState().then(pollBoard);
   });
+  streamPrice(true);
   chart.start();
   pollState().then(pollBoard);
   loop(pollState, STATE_EVERY_MS);

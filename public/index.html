@@ -40,6 +40,7 @@
     <div class="chart-room" id="chartRoom"></div>
 
     <section class="bet-card" aria-label="Ставка">
+      <ul id="positions" class="positions" aria-live="polite" aria-label="Мои ставки в игре"></ul>
       <div id="result" class="result" hidden aria-live="polite">
         <span id="resultIcon" class="result-icon" aria-hidden="true"></span>
         <div class="result-text">
@@ -77,9 +78,9 @@
     </section>
   </section>
 
-  <section id="screenPlaces" class="screen places" hidden aria-label="Места">
+  <section id="screenPlaces" class="screen places" hidden aria-label="Лидерборд">
     <header class="places-head">
-      <h1>Места</h1>
+      <h1>Лидерборд</h1>
       <span id="tNamePlaces" class="t-left"></span>
     </header>
 
@@ -109,7 +110,7 @@
     </button>
     <button type="button" class="tab" data-tab="places">
       <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20V13h4v7M10 20V8h4v12M16 20v-9h4v9"/></svg>
-      Места
+      Лидерборд
       <span id="tabRank" class="tab-badge" hidden></span>
     </button>
   </nav>

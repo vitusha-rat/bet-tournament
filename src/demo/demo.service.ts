@@ -6,17 +6,20 @@ import { DB, type Db } from '../db/db.module.js';
 import { DEMO_TOURNAMENT_NAME } from '../game/demo-tournament.js';
 import type { CancelReason, Side } from '../game/payout.js';
 import { isoUtc } from '../common/time.js';
+import { PRICE_FEED, type PriceFeed, type PriceQuote } from '../game/price-feed.js';
+import type { Candle } from '../game/price-tape.js';
 import { RoundsService } from '../game/rounds.service.js';
 import { RabbitService } from '../rabbit/rabbit.service.js';
 import { TournamentsService } from '../tournaments/tournaments.service.js';
 import { planBurst } from './burst.js';
 import type { DemoPlayer } from './demo-auth.guard.js';
-import { PriceHistory, type Candle, type PricePoint } from './price-history.js';
 
 const MY_BETS_LIMIT = 10;
 const BURST_CURRENCIES = ['USD', 'EUR', 'GBP'];
 
 type Pool = { up: string; down: string };
+/** Payout per 1 USD staked on a side after the fee; null while that side is empty. */
+type Odds = { up: string | null; down: string | null };
 type BetStatus = 'pending' | 'won' | 'lost' | 'cancelled' | 'rolled_back';
 
 export interface MyBet {
@@ -32,11 +35,11 @@ export interface MyBet {
 export interface DemoState {
   player: DemoPlayer;
   serverTime: string;
-  price: PricePoint | null;
+  price: PriceQuote | null;
   /** 10-second BTC candles of the last five minutes, for the chart. */
   candles: Candle[];
-  open: { roundId: number; opensAt: string; locksAt: string; closesAt: string; pool: Pool; odds: { up: string | null; down: string | null } } | null;
-  live: { roundId: number; locksAt: string; closesAt: string; lockPrice: string; pool: Pool } | null;
+  open: { roundId: number; opensAt: string; locksAt: string; closesAt: string; pool: Pool; odds: Odds } | null;
+  live: { roundId: number; locksAt: string; closesAt: string; lockPrice: string; pool: Pool; odds: Odds } | null;
   lastResolved: {
     roundId: number;
     status: 'resolved' | 'cancelled';
@@ -92,7 +95,7 @@ export class DemoService {
   constructor(
     @Inject(DB) private readonly db: Db,
     @Inject(APP_CONFIG) private readonly config: AppConfig,
-    private readonly priceHistory: PriceHistory,
+    @Inject(PRICE_FEED) private readonly prices: PriceFeed,
     private readonly rounds: RoundsService,
     private readonly rabbit: RabbitService,
     private readonly tournaments: TournamentsService,
@@ -110,8 +113,8 @@ export class DemoService {
     return {
       player,
       serverTime: new Date().toISOString(),
-      price: this.priceHistory.latest(),
-      candles: this.priceHistory.candles(),
+      price: this.prices.quote(),
+      candles: this.prices.candles(),
       open: open
         ? {
             roundId: Number(open.id),
@@ -129,6 +132,7 @@ export class DemoService {
             closesAt: live.closes_at,
             lockPrice: money(live.lock_price)!,
             pool: { up: money(live.pool_up)!, down: money(live.pool_down)! },
+            odds: { up: this.odds(live, 'up'), down: this.odds(live, 'down') },
           }
         : null,
       lastResolved: last
