@@ -22,11 +22,15 @@ const PG_POOL = Symbol('PG_POOL');
           max: config.DB_POOL_SIZE,
           connectionTimeoutMillis: 5_000,
           keepAlive: true,
+          keepAliveInitialDelayMillis: 10_000,
           statement_timeout: 30_000,
           idle_in_transaction_session_timeout: 60_000,
         });
         // An idle client dropped by the server emits 'error' on the pool; unhandled, it would crash the process.
         pool.on('error', (error) => new Logger('Postgres').warn(`Idle client error: ${error.message}`));
+        // pg-pool listens only while a client is idle; a checked-out client that loses its socket between two
+        // statements of a transaction emits 'error' with no listener. The transaction itself fails on its next query.
+        pool.on('connect', (client) => client.on('error', (error) => new Logger('Postgres').warn(`Client error: ${error.message}`)));
         return pool;
       },
     },

@@ -104,8 +104,9 @@ export class BetsConsumer implements OnApplicationBootstrap, BeforeApplicationSh
         if (error instanceof RetryLaterError) return { requeue: true, error: error.message };
         const code = errorCode(error);
         if (isUnavailable(error, code)) return { pause: true, error: (error as Error).message };
-        // Class 22 is a data exception (overflow, bad encoding): the same payload fails the same way on every retry.
-        if (code?.startsWith('22')) return { ack: true, reason: `data_exception_${code}` };
+        // Class 22 is a data exception (bad encoding, out-of-range value): the same payload fails the same way on every retry.
+        // Not 22003: one bet cannot overflow, only a player's total can, and a rollback may make room again.
+        if (code?.startsWith('22') && code !== '22003') return { ack: true, reason: `data_exception_${code}` };
         if (code && CONTENTION_PG_CODES.has(code) && attempt < MAX_INLINE_ATTEMPTS) {
           await sleep(100 * 2 ** attempt);
           continue;
@@ -136,8 +137,8 @@ function errorCode(error: unknown): string | undefined {
   return typeof code === 'string' ? code : undefined;
 }
 
-/** pg-pool reports a dropped or unreachable server without a code, only by message. */
-const POOL_UNAVAILABLE = /Connection terminated|timeout exceeded when trying to connect/;
+/** pg reports a dropped or unreachable server without a code, only by message. */
+const POOL_UNAVAILABLE = /Connection terminated|timeout exceeded when trying to connect|connection error and is not queryable/;
 
 /** Unreachable server (a Node network error such as ECONNREFUSED or ENOTFOUND), restarting server or full pool. */
 function isUnavailable(error: unknown, code: string | undefined): boolean {

@@ -157,12 +157,14 @@ export class DemoService {
 
   /**
    * Marks the player's latest game bet that already went out as bet.settled for rollback; the outbox publishes it.
-   * `won` tells the client whether the bet had a net win, since only those carry points to take back.
+   * `hadPoints` tells the client whether there are points to take back: the net win in USD reached one whole point.
    */
-  rollbackLast(player: DemoPlayer): Promise<{ betId: string; won: boolean } | null> {
+  rollbackLast(player: DemoPlayer): Promise<{ betId: string; hadPoints: boolean } | null> {
+    const usdRate = this.config.RATES_TO_USD.get('USD') ?? '1';
     return this.db.transaction(async (tx) => {
-      const { rows } = await tx.execute<{ bet_id: string; won: boolean }>(sql`
-        SELECT b.bet_id, coalesce(b.win_amount > b.stake, false) AS won FROM game.bets b JOIN game.rounds r ON r.id = b.round_id
+      const { rows } = await tx.execute<{ bet_id: string; had_points: boolean }>(sql`
+        SELECT b.bet_id, coalesce((b.win_amount - b.stake) * ${usdRate}::numeric >= 1, false) AS had_points
+        FROM game.bets b JOIN game.rounds r ON r.id = b.round_id
         WHERE b.player_id = ${player.playerId} AND b.rolled_back_at IS NULL
           AND r.status = 'resolved' AND r.published_at IS NOT NULL
         ORDER BY b.created_at DESC, b.bet_id DESC LIMIT 1
@@ -170,7 +172,7 @@ export class DemoService {
       const bet = rows[0];
       if (!bet) return null;
       await tx.execute(sql`UPDATE game.bets SET rolled_back_at = clock_timestamp() WHERE bet_id = ${bet.bet_id}`);
-      return { betId: bet.bet_id, won: bet.won };
+      return { betId: bet.bet_id, hadPoints: bet.had_points };
     });
   }
 

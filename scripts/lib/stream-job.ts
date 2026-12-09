@@ -116,7 +116,8 @@ export async function runStreamJob(opts: StreamJobOptions, log: (line: string) =
       }
       await sleep(250);
     }
-    const timedOut = doneAt === 0;
+    // A check that started before the deadline but finished after it is still too late.
+    const timedOut = doneAt === 0 || doneAt > deadline;
     if (timedOut) {
       doneAt = Date.now();
       actual = await readScores(pool, opts.tournamentId, prefix);

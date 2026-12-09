@@ -775,7 +775,7 @@ function rollbackLast() {
   return act(async () => {
     const r = await api('/demo/rollback-last', { method: 'POST' });
     haptic('notify', 'success');
-    if (r.won) {
+    if (r.hadPoints) {
       showResult('loss', '↶', 'Последняя ставка откачена', 'Вычитаем очки…');
       watchPoints(resultLine);
     } else {

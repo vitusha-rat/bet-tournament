@@ -15,7 +15,7 @@ export class UnroutableError extends Error {}
 export class RabbitService implements OnApplicationShutdown {
   private readonly logger = new Logger(RabbitService.name);
   private readonly connection: AmqpConnectionManager;
-  private readonly publisher: ChannelWrapper;
+  private publisher: ChannelWrapper;
   private readonly consumers = new Set<ChannelWrapper>();
   /** messageIds the broker returned as unroutable; basic.return always arrives before the confirm. */
   private readonly returned = new Set<string>();
@@ -25,18 +25,7 @@ export class RabbitService implements OnApplicationShutdown {
     this.connection = amqp.connect([config.RABBITMQ_URL]);
     this.connection.on('connect', () => this.logger.log('RabbitMQ connected'));
     this.connection.on('disconnect', ({ err }) => this.logger.warn(`RabbitMQ disconnected: ${err?.message}`));
-    this.publisher = this.connection.createChannel({
-      name: 'publisher',
-      confirm: true,
-      publishTimeout: PUBLISH_TIMEOUT_MS,
-      setup: async (channel: Channel) => {
-        this.logChannelErrors(channel, 'publisher');
-        channel.on('return', (msg: ConsumeMessage) => {
-          if (msg.properties.messageId) this.returned.add(String(msg.properties.messageId));
-        });
-        await assertTopology(channel);
-      },
-    });
+    this.publisher = this.createPublisher();
   }
 
   isConnected(): boolean {
@@ -88,6 +77,10 @@ export class RabbitService implements OnApplicationShutdown {
         confirm: false,
         setup: async (channel: Channel) => {
           this.logChannelErrors(channel, `consumer:${queue}`);
+          // Registered before the declares, so a channel the broker closes during setup is replaced too.
+          channel.once('close', () => {
+            if (this.connection.isConnected()) resubscribe(wrapper, 'channel closed');
+          });
           await assertTopology(channel);
           await channel.prefetch(prefetch);
           const { consumerTag } = await channel.consume(queue, (msg) => {
@@ -95,11 +88,9 @@ export class RabbitService implements OnApplicationShutdown {
             else resubscribe(wrapper, 'cancelled by the broker');
           });
           active = { channel, consumerTag };
-          channel.once('close', () => {
-            if (this.connection.isConnected()) resubscribe(wrapper, 'channel closed');
-          });
         },
       });
+      this.logWrapperErrors(wrapper);
       current = wrapper;
       this.consumers.add(wrapper);
       return wrapper;
@@ -114,6 +105,36 @@ export class RabbitService implements OnApplicationShutdown {
     };
   }
 
+  /**
+   * The wrapper reopens a channel only after a reconnect. If the broker closes just this channel (a publish to a deleted
+   * exchange, a failed topology declare), the connection stays up and a fresh wrapper takes its place.
+   */
+  private createPublisher(): ChannelWrapper {
+    const wrapper: ChannelWrapper = this.connection.createChannel({
+      name: 'publisher',
+      confirm: true,
+      publishTimeout: PUBLISH_TIMEOUT_MS,
+      setup: async (channel: Channel) => {
+        this.logChannelErrors(channel, 'publisher');
+        channel.on('return', (msg: ConsumeMessage) => {
+          if (msg.properties.messageId) this.returned.add(String(msg.properties.messageId));
+        });
+        channel.once('close', () => {
+          if (this.closing || wrapper !== this.publisher || !this.connection.isConnected()) return;
+          this.logger.warn('RabbitMQ publisher channel closed, reopening');
+          setTimeout(() => {
+            if (this.closing || wrapper !== this.publisher) return;
+            this.publisher = this.createPublisher();
+            void wrapper.close().catch(() => undefined);
+          }, RESUBSCRIBE_DELAY_MS);
+        });
+        await assertTopology(channel);
+      },
+    });
+    this.logWrapperErrors(wrapper);
+    return wrapper;
+  }
+
   async onApplicationShutdown(): Promise<void> {
     this.closing = true;
     await Promise.all([...this.consumers].map((c) => c.close().catch(() => undefined)));
@@ -121,9 +142,13 @@ export class RabbitService implements OnApplicationShutdown {
     await this.connection.close().catch(() => undefined);
   }
 
-  /** amqplib throws an 'error' event that has no listener, and the wrapper listens only for 'close' on the raw channel. */
+  /** An 'error' event with no listener throws: amqplib emits it on the raw channel, the wrapper re-emits a failed setup. */
   private logChannelErrors(channel: Channel, name: string): void {
     channel.on('error', (error: Error) => this.logger.warn(`RabbitMQ channel ${name} error: ${error.message}`));
+  }
+
+  private logWrapperErrors(wrapper: ChannelWrapper): void {
+    wrapper.on('error', (error, { name }) => this.logger.warn(`RabbitMQ channel ${name} setup failed: ${(error as Error).message}`));
   }
 
   private async send(exchange: string, routingKey: string, content: Buffer, headers?: Record<string, unknown>): Promise<void> {

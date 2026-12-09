@@ -141,13 +141,17 @@ export async function runScenario(opts: ScenarioOptions, log: (line: string) => 
     await waitBoard(opts, tournament.id, prefix, finalTop, 'phase 2');
 
     // With ROLES including game, demo players score in the same tournament: then only the order of our players is exact.
+    // Any of the reads below may be the first to see them, so the mode is chosen after all of them.
     const board = await getLeaderboard(opts.api, tournament.id);
-    const shared = board.top.some((e) => !e.playerId.startsWith(prefix));
+    const ordered = Object.entries(FINAL).sort((a, b) => (a[1].rank ?? Infinity) - (b[1].rank ?? Infinity));
+    const views = [];
+    for (const [name] of ordered) views.push(await getLeaderboard(opts.api, tournament.id, player(name)));
+    const shared = [board, ...views].some((view) => view.top.some((e) => !e.playerId.startsWith(prefix)));
     if (shared) log('the tournament also has demo game players: ranks are checked as an order, not as numbers');
     const rows: string[][] = [['player', 'exp pts', 'got pts', 'exp rank', 'got rank', 'ok']];
     let previousRank = 0;
-    for (const [name, final] of Object.entries(FINAL).sort((a, b) => (a[1].rank ?? Infinity) - (b[1].rank ?? Infinity))) {
-      const me = (await getLeaderboard(opts.api, tournament.id, player(name))).me;
+    for (const [i, [name, final]] of ordered.entries()) {
+      const me = views[i]!.me;
       const gotPoints = me?.points ?? -1;
       const gotRank = me?.rank ?? null;
       const rankOk =

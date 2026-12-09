@@ -39,7 +39,7 @@ const envSchema = z.object({
   // Share of the pool as a decimal string, like every other money figure.
   GAME_FEE: z
     .string()
-    .regex(/^0(\.\d{1,4})?$/, 'GAME_FEE must be a decimal below 1 with at most 4 fractional digits')
+    .regex(/^0(\.\d{1,8})?$/, 'GAME_FEE must be a decimal below 1 with at most 8 fractional digits')
     .refine((v) => Number(v) <= 0.5, 'GAME_FEE must be at most 0.5')
     .default('0.05'),
   GAME_BOTS_MIN: z.coerce.number().int().min(0).default(3),

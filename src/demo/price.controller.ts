@@ -30,6 +30,7 @@ export class PriceController implements BeforeApplicationShutdown {
   private readonly viewersByIp = new Map<string, number>();
   private readonly ticks: Observable<MessageEvent>;
   private readonly closing = new Subject<void>();
+  private closed = false;
 
   constructor(@Inject(PRICE_FEED) prices: PriceFeed) {
     this.ticks = interval(PUSH_MS).pipe(
@@ -40,18 +41,19 @@ export class PriceController implements BeforeApplicationShutdown {
 
   /**
    * One timer for all viewers. A stream ends after STREAM_LIFETIME_MS and EventSource reconnects, so dead clients do not pile up.
-   * The slot is taken on subscribe: Nest never subscribes when the client leaves before the stream starts, and finalize would not run.
+   * Limits are checked and the slot is taken on subscribe, in one step: Nest never subscribes when the client leaves before
+   * the stream starts, and an error thrown here still becomes a plain HTTP response because no headers are sent yet.
    */
   @Sse('stream')
   stream(@Req() req: Request): Observable<MessageEvent> {
     const ip = req.ip ?? 'unknown';
-    if ((this.viewersByIp.get(ip) ?? 0) >= MAX_VIEWERS_PER_IP) {
-      throw new HttpException({ message: 'Слишком много открытых вкладок' }, HttpStatus.TOO_MANY_REQUESTS);
-    }
-    if (this.viewers >= MAX_VIEWERS) throw new ServiceUnavailableException({ message: 'Слишком много зрителей, попробуйте позже' });
     return defer(() => {
+      if (this.closed) throw new ServiceUnavailableException({ message: 'Сервис перезапускается, попробуйте позже' });
+      const fromIp = this.viewersByIp.get(ip) ?? 0;
+      if (fromIp >= MAX_VIEWERS_PER_IP) throw new HttpException({ message: 'Слишком много открытых вкладок' }, HttpStatus.TOO_MANY_REQUESTS);
+      if (this.viewers >= MAX_VIEWERS) throw new ServiceUnavailableException({ message: 'Слишком много зрителей, попробуйте позже' });
       this.viewers++;
-      this.viewersByIp.set(ip, (this.viewersByIp.get(ip) ?? 0) + 1);
+      this.viewersByIp.set(ip, fromIp + 1);
       return this.ticks.pipe(
         takeUntil(merge(timer(STREAM_LIFETIME_MS), this.closing)),
         finalize(() => {
@@ -64,8 +66,9 @@ export class PriceController implements BeforeApplicationShutdown {
     });
   }
 
-  /** Open streams would keep the HTTP server from closing until the stop grace period runs out. */
+  /** Open streams would keep the HTTP server from closing until the stop grace period runs out; new ones are refused. */
   beforeApplicationShutdown(): void {
+    this.closed = true;
     this.closing.next();
   }
 }

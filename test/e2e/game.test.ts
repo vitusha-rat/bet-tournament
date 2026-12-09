@@ -269,7 +269,7 @@ describe('game', () => {
     await waitFor(() => captured.length === 2);
     captured.length = 0;
 
-    expect(await demo.rollbackLast({ playerId: 'alice', name: 'alice' })).toEqual({ betId: 'g701-alice', won: true });
+    expect(await demo.rollbackLast({ playerId: 'alice', name: 'alice' })).toEqual({ betId: 'g701-alice', hadPoints: true });
     await sleep(300);
     expect(captured).toEqual([]);
 

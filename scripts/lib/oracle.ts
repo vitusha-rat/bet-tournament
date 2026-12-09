@@ -1,3 +1,5 @@
+import { parseExactJson } from '../../src/common/json.js';
+
 /** Event amounts carry up to 8 fractional digits, configured rates up to 10. */
 const AMOUNT_SCALE = 8;
 const RATE_SCALE = 10;
@@ -19,7 +21,8 @@ export function formatCents(cents: number): string {
   return `${Math.floor(cents / 100)}.${String(cents % 100).padStart(2, '0')}`;
 }
 
+/** Rates keep their source text, as in the service config: String(0.0000000001) would give 1e-10. */
 export function parseRates(raw: string): Map<string, string> {
-  const parsed = JSON.parse(raw) as Record<string, number | string>;
+  const parsed = parseExactJson(raw) as Record<string, number | string>;
   return new Map(Object.entries(parsed).map(([code, rate]) => [code, String(rate)]));
 }

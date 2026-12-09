@@ -13,7 +13,7 @@ function normalizeNumber(n: number): string | null {
   return Number(s) === n ? s : null;
 }
 
-// Postgres text rejects NUL and lone surrogates, so such ids would fail the insert on every redelivery.
+// Postgres rejects NUL, and a lone surrogate turns into U+FFFD in UTF-8, so two different ids would merge into one bet.
 const id = z
   .string()
   .min(1)

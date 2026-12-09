@@ -1,7 +1,9 @@
 {$DOMAIN} {
 	redir / /app/
 	# Health is for Docker inside the network: it is not rate-limited and touches the database.
-	respond /health 404
+	# Express also routes /health/ and /HEALTH, so the matcher covers every spelling.
+	@health path_regexp (?i)^/health(/.*)?$
+	respond @health 404
 	header Strict-Transport-Security "max-age=31536000"
 	header X-Content-Type-Options nosniff
 	# No `encode`: compression would buffer the SSE price stream.

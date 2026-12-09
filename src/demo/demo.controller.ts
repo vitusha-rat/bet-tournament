@@ -64,7 +64,7 @@ export class DemoController {
 
   @Post('rollback-last')
   @HttpCode(200)
-  async rollbackLast(@Player() player: DemoPlayer): Promise<{ betId: string; won: boolean }> {
+  async rollbackLast(@Player() player: DemoPlayer): Promise<{ betId: string; hadPoints: boolean }> {
     const rolledBack = await this.demo.rollbackLast(player);
     if (!rolledBack) throw new NotFoundException({ message: 'Пока нечего откатывать: нет рассчитанных ставок' });
     return rolledBack;
