@@ -111,6 +111,7 @@ export const gameBets = game.table(
     winAmount: numeric('win_amount', { precision: 14, scale: 2 }),
     isBot: boolean('is_bot').notNull().default(false),
     createdAt: ts('created_at').notNull().defaultNow(),
+    rolledBackAt: ts('rolled_back_at'),
   },
   (t) => [index('game_bets_round_idx').on(t.roundId), index('game_bets_player_idx').on(t.playerId, t.createdAt.desc())],
 );
