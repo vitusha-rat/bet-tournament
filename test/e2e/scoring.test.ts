@@ -143,6 +143,38 @@ describe('concurrency', () => {
   });
 });
 
+describe('many players at once', () => {
+  it('credits every player only their own bets when they settle in the same instant', async () => {
+    const t = await insertTournament(env.pool, '2026-01-01T00:00:00Z', '2026-02-01T00:00:00Z');
+    const players = Array.from({ length: 40 }, (_, i) => `p${String(i).padStart(2, '0')}`);
+    const events = players.flatMap((playerId, i) =>
+      [1, 2, 3].map((k) => settled({ betId: `${playerId}-${k}`, playerId, winAmount: String(100 + (i + 1) * k) })),
+    );
+    const rolledBack = new Set(events.filter((_, j) => j % 4 === 0).map((e) => e.betId));
+
+    await Promise.all([
+      ...events.flatMap((e) => [scoring.settle(e), scoring.settle(e)]),
+      ...[...rolledBack].map((betId) => scoring.rollback({ betId })),
+    ]);
+
+    const expected = new Map<string, number>();
+    for (const e of events.filter((e) => !rolledBack.has(e.betId))) {
+      expected.set(e.playerId, (expected.get(e.playerId) ?? 0) + Number(e.winAmount) - 100);
+    }
+    const { rows } = await env.pool.query<{ player_id: string; points: string }>(
+      'SELECT player_id, points FROM tournament_scores WHERE tournament_id = $1',
+      [t],
+    );
+    expect(new Map(rows.map((r) => [r.player_id, Number(r.points)]))).toEqual(expected);
+    const foreign = await env.pool.query('SELECT 1 FROM bet_awards a JOIN bets b USING (bet_id) WHERE a.player_id <> b.player_id');
+    expect(foreign.rowCount).toBe(0);
+
+    // Every bet has the same settledAt, so equal scores are ordered by playerId.
+    const order = [...expected].sort((a, b) => b[1] - a[1] || (a[0] < b[0] ? -1 : 1)).map(([playerId]) => playerId);
+    expect((await leaderboard.get(t)).top.map((e) => e.playerId)).toEqual(order);
+  });
+});
+
 describe('large sums', () => {
   it('keeps a score above 2^53 exact through a rollback', async () => {
     const t = await insertTournament(env.pool, '2026-01-01T00:00:00Z', '2026-02-01T00:00:00Z');

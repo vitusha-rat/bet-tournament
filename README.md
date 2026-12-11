@@ -40,11 +40,11 @@ npm run produce -- scenario --api http://localhost:3000 --admin-key local-admin-
 ```bash
 # создать турнир (нужен ключ администратора)
 curl -X POST localhost:3000/tournaments -H 'content-type: application/json' -H 'x-admin-key: <ADMIN_API_KEY>' \
-  -d '{"name":"Декабрь","startsAt":"2026-12-10T00:00:00Z","endsAt":"2027-01-01T00:00:00Z"}'
+  -d '{"name":"Январь","startsAt":"2027-01-01T00:00:00Z","endsAt":"2027-02-01T00:00:00Z"}'
 
 # продлить идущий турнир
 curl -X PATCH localhost:3000/tournaments/<id> -H 'content-type: application/json' -H 'x-admin-key: <ADMIN_API_KEY>' \
-  -d '{"endsAt":"2027-01-08T00:00:00Z"}'
+  -d '{"endsAt":"2027-02-08T00:00:00Z"}'
 
 # список и лидерборд
 curl localhost:3000/tournaments
