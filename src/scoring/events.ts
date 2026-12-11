@@ -13,13 +13,13 @@ function normalizeNumber(n: number): string | null {
   return Number(s) === n ? s : null;
 }
 
-// Postgres rejects NUL, and a lone surrogate turns into U+FFFD in UTF-8, so two different ids would merge into one bet.
+// Printable ASCII: X-Player-Id cannot carry anything else, and invalid UTF-8 decodes to U+FFFD, so two different ids would merge.
 const id = z
   .string()
   .min(1)
   .max(128)
-  .refine((v) => v.trim() === v, 'no surrounding whitespace')
-  .refine((v) => !/[\p{Cc}\p{Cs}]/u.test(v), 'no control characters or unpaired surrogates');
+  .regex(/^[\x20-\x7E]+$/, 'printable ASCII only')
+  .refine((v) => v.trim() === v, 'no surrounding whitespace');
 
 export const betSettledSchema = z
   .object({

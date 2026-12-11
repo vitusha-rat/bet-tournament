@@ -50,6 +50,9 @@ describe('betSettledSchema', () => {
     ['empty player', { playerId: ' ' }],
     ['padded bet id', { betId: ' b1' }],
     ['numeric bet id', { betId: 17 }],
+    ['cyrillic player id', { playerId: 'игрок' }],
+    ['replacement character in bet id', { betId: 'b\uFFFD' }],
+    ['control character in bet id', { betId: 'b\u0000' }],
     ['year 0000', { settledAt: '0000-01-01T12:00:00Z' }],
     ['nanoseconds', { settledAt: '2026-12-09T10:00:00.1234567Z' }],
   ])('rejects %s', (_name, patch) => {
