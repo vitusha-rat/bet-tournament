@@ -56,7 +56,7 @@ beforeAll(async () => {
   outbox = new OutboxService(env.db, rabbit);
   const tournaments = new TournamentsService(env.db);
   demo = new DemoService(env.db, config, feed, rounds, rabbit, tournaments);
-  scheduler = new GameScheduler(rounds, outbox, tournaments);
+  scheduler = new GameScheduler(rounds, outbox, tournaments, env.db);
 
   connection = await amqplib.connect(broker.getAmqpUrl());
   const channel = await connection.createChannel();
@@ -360,7 +360,9 @@ describe('game', () => {
     const endsAt = async (id: string) => (await env.pool.query<{ t: string }>('SELECT ends_at::text AS t FROM tournaments WHERE id = $1', [id])).rows[0]!.t;
     const foreignEnd = await endsAt(foreignId);
 
-    await scheduler.ensureDemoTournament();
+    // Warm connections first, so the parallel checks are not serialized by connection setup.
+    await Promise.all(Array.from({ length: 8 }, () => env.pool.query('SELECT pg_sleep(0.05)')));
+    await Promise.all(Array.from({ length: 4 }, () => scheduler.ensureDemoTournament()));
     await scheduler.ensureDemoTournament();
     expect(await endsAt(foreignId)).toBe(foreignEnd);
     const { rows: demoRows } = await env.pool.query<{ id: string }>('SELECT id FROM tournaments WHERE name = $1', [DEMO_TOURNAMENT_NAME]);
